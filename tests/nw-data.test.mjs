@@ -8,6 +8,7 @@ import {
   londonPhotonUrl,
   PHOTON_MIN_QUERY,
   placesFromPhoton,
+  pickFastestAndSafest,
   describeSignUp,
   emailRedirectTo,
   friendlyAuthError,
@@ -180,6 +181,29 @@ test("photon search is free, biased to London, and drops anything outside the bo
   assert.match(places[0].detail, /SE1 2UP/);
   assert.equal(places[1].main, "10 Fleet Street");
   assert.equal(placesFromPhoton(null).length, 0);
+});
+
+test("route search keeps only the fastest and the safest", () => {
+  const routes = [
+    { id: "fast", duration: 100, exposure: 50 },
+    { id: "middle", duration: 140, exposure: 30 },
+    { id: "safe", duration: 180, exposure: 10 },
+    { id: "slow", duration: 240, exposure: 90 },
+  ];
+  assert.deepEqual(pickFastestAndSafest(routes).map((route) => route.id), ["fast", "safe"]);
+  assert.equal(pickFastestAndSafest(routes)[0], routes[0]);
+  const tied = [
+    { id: "only", duration: 100, exposure: 4 },
+    { id: "longer", duration: 160, exposure: 9 },
+  ];
+  assert.deepEqual(pickFastestAndSafest(tied).map((route) => route.id), ["only"]);
+  const equalExposure = [
+    { id: "fast", duration: 100, exposure: 12 },
+    { id: "slow", duration: 180, exposure: 12 },
+  ];
+  assert.deepEqual(pickFastestAndSafest(equalExposure).map((route) => route.id), ["fast"]);
+  assert.deepEqual(pickFastestAndSafest([]), []);
+  assert.deepEqual(pickFastestAndSafest(null), []);
 });
 
 test("public markers are approved and unexpired, and pending stays separate", () => {

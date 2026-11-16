@@ -168,6 +168,8 @@ test("map stays anonymous and the account section sits below it", { timeout: 120
   assert.match(await page.locator("#sheet-status").innerText(), /police\.uk/i);
   assert.match(await page.locator("#legend-types").innerText(), /Violent & sexual/);
   assert.equal((await page.locator(".map-legend").innerText()).includes("Unverified report"), false);
+  assert.equal((await page.locator(".map-legend").innerText()).includes("Alternative"), false);
+  assert.match(await page.locator("#legend-other-label").innerText(), /Fastest \/ Safest/);
   const dotWidth = await page.locator(".nw-dots").evaluate((el) => el.width);
   assert.ok(dotWidth > 0);
   const placed = await page.evaluate(() => {
@@ -435,6 +437,208 @@ test("a stalled sign-in script does not delay the map or a route", { timeout: 12
   assert.ok(Date.now() - started < 15000);
   assert.equal(await page.locator("#account-fold").evaluate((el) => el.open), false);
   assert.deepEqual(seen.errors, []);
+  await page.close();
+});
+
+function walkLine(points, count = 13) {
+  const line = [];
+  for (let i = 0; i < count; i += 1) {
+    const t = (i / (count - 1)) * (points.length - 1);
+    const index = Math.min(points.length - 2, Math.floor(t));
+    const local = t - index;
+    const from = points[index];
+    const to = points[index + 1];
+    line.push([from[0] + (to[0] - from[0]) * local, from[1] + (to[1] - from[1]) * local]);
+  }
+  return line;
+}
+
+function osrmRoute(coordinates, duration) {
+  return {
+    geometry: { type: "LineString", coordinates },
+    distance: 1000,
+    duration,
+    legs: [{ steps: [{ name: "Test Street" }] }],
+  };
+}
+
+function photonFeature(name, lng, lat) {
+  return {
+    geometry: { type: "Point", coordinates: [lng, lat] },
+    properties: { name, city: "London", osm_value: "suburb" },
+  };
+}
+
+test("a typed place is kept on enter and on blur", { timeout: 120000 }, async () => {
+  const waiters = [];
+  let holdPhoton = false;
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(String(err)));
+  await page.route("https://photon.komoot.io/**", async (route) => {
+    const url = new URL(route.request().url());
+    assert.equal(url.searchParams.get("bbox"), "-0.52,51.28,0.34,51.7");
+    assert.equal(url.searchParams.get("lat"), "51.5072");
+    if (holdPhoton) await new Promise((resolve) => waiters.push(resolve));
+    const q = (url.searchParams.get("q") || "").toLowerCase();
+    let features = [];
+    if (q.includes("tower") || q.includes("bridge")) {
+      features = [
+        photonFeature("Tower Bridge", -0.0754, 51.5055),
+        photonFeature("Tower of London", -0.076, 51.5081),
+        photonFeature("Paris", 2.35, 48.86),
+      ];
+    } else if (q.includes("covent")) {
+      features = [photonFeature("Covent Garden", -0.1243, 51.5129)];
+    } else if (q.includes("oxford")) {
+      features = [
+        photonFeature("Oxford Circus", -0.1419, 51.5152),
+        photonFeature("Oxford Street", -0.141, 51.515),
+      ];
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ features }),
+    });
+  });
+  await page.route("https://routing.openstreetmap.de/**", async (route) => {
+    const line = walkLine([[-0.0754, 51.5055], [-0.1243, 51.5129]]);
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ code: "Ok", routes: [osrmRoute(line, 900)] }),
+    });
+  });
+
+  await openMap(page, "");
+  const from = page.locator("#from-input");
+  await from.click();
+  await from.fill("Tower");
+  await from.press("Enter");
+  await page.waitForFunction(() => document.getElementById("from-input").value === "Tower Bridge");
+  await page.waitForFunction(() => {
+    const centre = window.NW_map.getCenter();
+    return Math.abs(centre.lat - 51.5055) < 0.01 && Math.abs(centre.lng + 0.0754) < 0.01;
+  });
+  await page.waitForSelector(".leaflet-marker-pane .nw-pin");
+  const fromShot = path.join(shots, "from-enter.png");
+  await page.locator("#map").screenshot({ path: fromShot });
+  keep("screenshot_from_enter.png", fromShot);
+
+  const to = page.locator("#to-input");
+  await to.click();
+  await to.fill("Tower");
+  await page.waitForSelector("#suggestions [data-i='1']");
+  const listText = await page.locator("#suggestions").innerText();
+  assert.match(listText, /Tower Bridge/);
+  assert.equal(listText.includes("Paris"), false);
+  await to.press("ArrowDown");
+  await to.press("Enter");
+  await page.waitForFunction(() => document.getElementById("to-input").value === "Tower of London");
+
+  await page.locator("#route-clear").click();
+  await from.click();
+  await from.fill("Covent");
+  await page.waitForSelector("#suggestions [data-i='0']");
+  await page.locator("#suggestions [data-i='0']").click();
+  await page.waitForFunction(() => document.getElementById("from-input").value === "Covent Garden");
+
+  await from.fill("Tower");
+  await from.evaluate((el) => el.blur());
+  await page.waitForFunction(() => document.getElementById("from-input").value === "Tower Bridge");
+
+  await from.fill("Zzzzzzz");
+  await from.evaluate((el) => el.blur());
+  await page.waitForFunction(() => /couldn.t find that place/i.test(document.getElementById("from-hint").textContent || ""));
+  assert.equal(await from.inputValue(), "Zzzzzzz");
+  assert.equal((await page.locator("#from-input").inputValue()), "Zzzzzzz");
+
+  holdPhoton = true;
+  await from.fill("Bridge");
+  await from.evaluate((el) => el.blur());
+  await page.waitForTimeout(350);
+  assert.equal(await from.inputValue(), "Bridge");
+  holdPhoton = false;
+  waiters.splice(0).forEach((release) => release());
+  await page.waitForFunction(() => document.getElementById("from-input").value === "Tower Bridge");
+
+  await from.fill("Hello");
+  await from.press("Escape");
+  await page.waitForFunction(() => document.getElementById("from-input").value === "Tower Bridge");
+  assert.deepEqual(errors, []);
+  await page.close();
+});
+
+test("a search draws only the fastest and safest lines", { timeout: 120000 }, async () => {
+  const oxford = [-0.1419, 51.5152];
+  const covent = [-0.1243, 51.5129];
+  const direct = walkLine([oxford, covent]);
+  const safer = walkLine([oxford, [-0.133, 51.518], covent]);
+  const busier = walkLine([oxford, [-0.133, 51.510], covent]);
+  const duplicate = direct.map(([lng, lat]) => [lng, lat]);
+  const longer = walkLine([oxford, [-0.2, 51.55], covent]);
+  let many = true;
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const errors = [];
+  page.on("pageerror", (err) => errors.push(String(err)));
+  await page.route("https://photon.komoot.io/**", async (route) => {
+    const q = (new URL(route.request().url()).searchParams.get("q") || "").toLowerCase();
+    const features = q.includes("oxford")
+      ? [photonFeature("Oxford Circus", oxford[0], oxford[1])]
+      : q.includes("covent")
+        ? [photonFeature("Covent Garden", covent[0], covent[1])]
+        : [];
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ features }),
+    });
+  });
+  await page.route("https://routing.openstreetmap.de/**", async (route) => {
+    const routes = many
+      ? [osrmRoute(direct, 600), osrmRoute(safer, 1000), osrmRoute(busier, 1000), osrmRoute(duplicate, 610), osrmRoute(longer, 5000)]
+      : [osrmRoute(direct, 600)];
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({ code: "Ok", routes }),
+    });
+  });
+
+  await openMap(page, "");
+  await page.locator("#from-input").click();
+  await page.locator("#from-input").fill("Oxford");
+  await page.locator("#from-input").press("Enter");
+  await page.waitForFunction(() => document.getElementById("from-input").value === "Oxford Circus");
+  await page.locator("#to-input").click();
+  await page.locator("#to-input").fill("Covent");
+  await page.locator("#to-input").press("Enter");
+  await page.waitForFunction(() => document.querySelectorAll(".route-card").length === 2);
+  const cards = await page.locator(".route-card").allInnerTexts();
+  assert.equal(cards.length, 2);
+  assert.match(cards.join("\n"), /fastest/i);
+  assert.match(cards.join("\n"), /safest/i);
+  assert.doesNotMatch(cards.join("\n"), /\bR\d\b/);
+  assert.equal(await page.locator(".route-other").count(), 1);
+  assert.ok(await page.locator(".route-glow").count() >= 1);
+  assert.equal(await page.locator("#legend-other").isHidden(), false);
+  assert.match(await page.locator("#legend-other-label").innerText(), /fastest|safest/i);
+  assert.equal((await page.locator(".map-legend").innerText()).includes("Alternative"), false);
+  const kilometres = cards.map((text) => Number((text.match(/(\d+\.\d)\s*km/) || [])[1]));
+  assert.ok(kilometres.every((km) => km > 0 && km < 2.5), `unexpected distances ${kilometres.join(", ")}`);
+
+  await page.waitForFunction(() => document.querySelectorAll(".leaflet-tile-loaded").length >= 1, null, { timeout: 8000 }).catch(() => {});
+  const routeShot = path.join(shots, "two-routes.png");
+  await page.locator("#map").screenshot({ path: routeShot });
+  keep("screenshot_two_routes.png", routeShot);
+
+  many = false;
+  await page.locator("#presets .chip").first().click();
+  await page.waitForFunction(() => document.querySelectorAll(".route-card").length === 1);
+  assert.equal(await page.locator(".route-other").count(), 0);
+  assert.equal((await page.locator("#route-results").innerText()).includes("Alternative"), false);
+  assert.deepEqual(errors, []);
   await page.close();
 });
 

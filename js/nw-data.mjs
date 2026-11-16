@@ -34,6 +34,21 @@ export function modeLabel(mode) {
   return normalizeRouteMode(mode) === "fastest" ? "Fastest" : "Safest";
 }
 
+// Candidates can include detours. The map only keeps the fastest walk and the
+// safest walk, or one route when those are the same path.
+export function pickFastestAndSafest(routes) {
+  if (!Array.isArray(routes) || routes.length === 0) return [];
+  const list = routes.filter((route) => route && Number.isFinite(Number(route.duration)));
+  if (!list.length) return [];
+  const best = (score) => list.reduce((winner, route, index) => (
+    score(route) < score(list[winner]) ? index : winner
+  ), 0);
+  const fastest = best((route) => Number(route.duration));
+  const safest = best((route) => (Number(route.exposure) || 0) + Number(route.duration) / 1e6);
+  if (fastest === safest) return [list[fastest]];
+  return [list[fastest], list[safest]];
+}
+
 function fail(error) {
   return { ok: false, error };
 }
