@@ -1,4 +1,6 @@
 (() => {
+  const mapScript = document.currentScript;
+  const nwDataReady = import(new URL("./nw-data.mjs?v=routes-2", (mapScript && mapScript.src) || `${location.origin}/js/map.js`));
   const el = document.getElementById("leaflet");
   const LD = window.NW_LONDON;
   const OUTLINES = window.NW_BOROUGHS;
@@ -1115,8 +1117,22 @@
     from: L.marker([0, 0], { icon: pinIcon(cssVar("--text")), draggable: true, keyboard: false }),
     to: L.marker([0, 0], { icon: pinIcon(ACCENT), draggable: true, keyboard: false }),
   };
-  markers.from.on("dragend", () => { state.from = { latlng: markers.from.getLatLng(), name: null }; updateFields(); plan(); });
-  markers.to.on("dragend", () => { state.to = { latlng: markers.to.getLatLng(), name: null }; updateFields(); plan(); });
+  markers.from.on("dragend", () => {
+    placeEpoch.from += 1;
+    unresolved.from = "";
+    clearHint("from");
+    state.from = { latlng: markers.from.getLatLng(), name: null };
+    updateFields();
+    plan();
+  });
+  markers.to.on("dragend", () => {
+    placeEpoch.to += 1;
+    unresolved.to = "";
+    clearHint("to");
+    state.to = { latlng: markers.to.getLatLng(), name: null };
+    updateFields();
+    plan();
+  });
 
   function nearestStreet(latlng) {
     const [x, y] = project(latlng.lat, latlng.lng);
@@ -1153,10 +1169,15 @@
   }
 
   const inputs = { from: document.getElementById("from-input"), to: document.getElementById("to-input") };
+  const resolving = { from: false, to: false };
+  const unresolved = { from: "", to: "" };
+  const placeEpoch = { from: 0, to: 0 };
 
   function updateFields() {
     for (const end of ["from", "to"]) {
       if (document.activeElement === inputs[end]) continue;
+      if (resolving[end]) continue;
+      if (unresolved[end] && inputs[end].value.trim() === unresolved[end]) continue;
       const point = state[end];
       inputs[end].value = point ? (point.name || nearestStreet(point.latlng)) : "";
     }
@@ -1180,10 +1201,17 @@
     const warn = document.getElementById("route-street-warn");
     if (warn) { warn.hidden = true; warn.textContent = ""; }
     document.querySelectorAll("#presets .chip").forEach((c) => c.setAttribute("aria-pressed", "false"));
+    syncRouteLegend();
     notifyRoutes();
   }
 
   function clearRoute() {
+    placeEpoch.from += 1;
+    placeEpoch.to += 1;
+    unresolved.from = "";
+    unresolved.to = "";
+    clearHint("from");
+    clearHint("to");
     clearRoutes();
     state.from = null;
     state.to = null;
@@ -1192,6 +1220,9 @@
   document.getElementById("route-clear").addEventListener("click", clearRoute);
 
   function setEnd(end, point, { pan = true } = {}) {
+    placeEpoch[end] += 1;
+    unresolved[end] = "";
+    clearHint(end);
     state[end] = point;
     if (state.from && state.to) {
       document.querySelectorAll("#presets .chip").forEach((c) => c.setAttribute("aria-pressed", "false"));
@@ -1237,48 +1268,80 @@
   });
 
   /* Place search (Photon, OpenStreetMap data), limited to Greater London */
-  const GEOCODER = "https://photon.komoot.io/api/";
-  const PLACE_KINDS = {
-    station: "Station", halt: "Station", subway_entrance: "Station entrance", bus_station: "Bus station",
-    suburb: "Area", neighbourhood: "Area", quarter: "Area", village: "Area", town: "Area",
-    park: "Park", common: "Common", pub: "Pub", bar: "Bar", restaurant: "Restaurant", cafe: "Café",
-    university: "University", college: "College", school: "School", hospital: "Hospital",
-    library: "Library", cinema: "Cinema", theatre: "Theatre", museum: "Museum", nightclub: "Club",
-  };
-  // Platforms and stop positions duplicate the station they belong to.
-  const NOISY_PLACES = new Set(["stop", "stop_position", "platform"]);
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const suggestionsEl = document.getElementById("suggestions");
-  const search = { end: null, results: [], active: -1, timer: 0, controller: null };
+  const search = {
+    end: null,
+    query: "",
+    results: [],
+    active: -1,
+    timer: 0,
+    controller: null,
+    flight: null,
+    seq: 0,
+    liveSeq: 0,
+    unavailable: false,
+    picked: null,
+    escape: null,
+  };
+  const MISSING_PLACE = "Couldn’t find that place.";
+  const SEARCH_DOWN = "Search isn’t available right now. You can still click the map.";
 
-  function describePlace(p) {
-    const street = [p.housenumber, p.street].filter(Boolean).join(" ");
-    const main = p.name || street || p.postcode || "Unnamed place";
-    const area = (p.district || p.locality || p.city || "").replace(/^London Borough of /, "").replace(/^Royal Borough of /, "");
-    const detail = [PLACE_KINDS[p.osm_value], p.name ? street : null, area, p.postcode]
-      .filter((part, i, all) => part && part !== main && all.indexOf(part) === i);
-    return { main, detail: detail.join(" · ") };
+  function clearHint(end) {
+    const hint = document.getElementById(`${end}-hint`);
+    if (!hint) return;
+    hint.hidden = true;
+    hint.textContent = "";
+    inputs[end].removeAttribute("aria-describedby");
+  }
+
+  function showHint(end, message) {
+    const hint = document.getElementById(`${end}-hint`);
+    if (!hint) return;
+    hint.hidden = false;
+    hint.textContent = message;
+    inputs[end].setAttribute("aria-describedby", hint.id);
+  }
+
+  function fieldLabel(end) {
+    const point = state[end];
+    if (!point) return "";
+    return point.name || nearestStreet(point.latlng) || "";
+  }
+
+  function hideSuggestions() {
+    suggestionsEl.hidden = true;
+    suggestionsEl.innerHTML = "";
+    Object.values(inputs).forEach((input) => {
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+    });
   }
 
   function closeSuggestions() {
     clearTimeout(search.timer);
+    search.timer = 0;
+    search.seq += 1;
+    search.liveSeq = search.seq;
     if (search.controller) search.controller.abort();
     search.controller = null;
     search.end = null;
+    search.query = "";
     search.results = [];
     search.active = -1;
-    suggestionsEl.hidden = true;
-    suggestionsEl.innerHTML = "";
-    Object.values(inputs).forEach((i) => {
-      i.setAttribute("aria-expanded", "false");
-      i.removeAttribute("aria-activedescendant");
-    });
+    hideSuggestions();
   }
 
-  function showSuggestions(end, results, note) {
+  function rememberResults(end, query, results, unavailable) {
     search.end = end;
+    search.query = query;
     search.results = results;
     search.active = results.length ? 0 : -1;
+    search.unavailable = unavailable;
+  }
+
+  function showSuggestions(end, note) {
+    const results = search.results;
     suggestionsEl.innerHTML = results.length
       ? results.map((r, i) => `
         <li role="option" id="place-${i}" data-i="${i}" aria-selected="${i === 0}">
@@ -1289,58 +1352,161 @@
     suggestionsEl.hidden = false;
     inputs[end].setAttribute("aria-expanded", "true");
     if (results.length) inputs[end].setAttribute("aria-activedescendant", "place-0");
+    else inputs[end].removeAttribute("aria-activedescendant");
   }
 
   async function runSearch(end, q) {
+    const seq = ++search.seq;
+    search.liveSeq = seq;
+    clearTimeout(search.timer);
+    search.timer = 0;
     if (search.controller) search.controller.abort();
     const controller = new AbortController();
     search.controller = controller;
-    const b = londonBounds;
-    const url = `${GEOCODER}?q=${encodeURIComponent(q)}&limit=7&lang=en&lat=51.5072&lon=-0.1276`
-      + `&bbox=${b.getWest().toFixed(3)},${b.getSouth().toFixed(3)},${b.getEast().toFixed(3)},${b.getNorth().toFixed(3)}`;
+    let helpers = null;
     try {
-      const res = await fetch(url, { signal: controller.signal });
+      helpers = await nwDataReady;
+    } catch (err) {
+      helpers = null;
+    }
+    if (seq !== search.seq) return null;
+    if (!helpers || typeof helpers.londonPhotonUrl !== "function" || typeof helpers.placesFromPhoton !== "function") {
+      rememberResults(end, q, [], true);
+      if (document.activeElement === inputs[end]) showSuggestions(end, SEARCH_DOWN);
+      return { results: [], unavailable: true };
+    }
+    try {
+      const res = await fetch(helpers.londonPhotonUrl(q), { signal: controller.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
-      if (search.controller !== controller || document.activeElement !== inputs[end]) return;
-      const seen = new Set();
-      const results = data.features
-        .filter((f) => !NOISY_PLACES.has(f.properties.osm_value))
-        .map((f) => ({ ...describePlace(f.properties), latlng: L.latLng(f.geometry.coordinates[1], f.geometry.coordinates[0]) }))
-        .filter((r) => {
-          const key = `${r.main}|${r.detail}`;
-          if (seen.has(key)) return false;
-          seen.add(key);
-          return true;
-        })
-        .slice(0, 6);
-      showSuggestions(end, results, "No places found in London");
+      if (seq !== search.seq) return null;
+      const results = helpers.placesFromPhoton(data).map((place) => ({
+        main: place.main,
+        detail: place.detail,
+        latlng: L.latLng(place.lat, place.lng),
+      }));
+      rememberResults(end, q, results, false);
+      if (document.activeElement === inputs[end]) {
+        showSuggestions(end, "No places found in London");
+      }
+      return { results, unavailable: false };
     } catch (err) {
-      if (controller.signal.aborted || document.activeElement !== inputs[end]) return;
-      showSuggestions(end, [], "Search isn’t available right now. You can still click the map.");
+      if (seq !== search.seq || controller.signal.aborted) return null;
+      rememberResults(end, q, [], true);
+      if (document.activeElement === inputs[end]) showSuggestions(end, SEARCH_DOWN);
+      return { results: [], unavailable: true };
+    } finally {
+      if (search.controller === controller) search.controller = null;
     }
   }
 
+  function ensureSearch(end, q) {
+    if (search.flight && search.flight.end === end && search.flight.query === q && search.flight.seq === search.liveSeq) {
+      return search.flight.promise;
+    }
+    const promise = runSearch(end, q);
+    const flight = { end, query: q, promise, seq: search.liveSeq };
+    search.flight = flight;
+    promise.finally(() => {
+      if (search.flight === flight) search.flight = null;
+    });
+    return promise;
+  }
+
   function choose(i) {
-    const r = search.results[i];
     const end = search.end;
-    if (!r || !end) return;
-    closeSuggestions();
-    inputs[end].value = r.main;
-    inputs[end].blur();
-    setEnd(end, { latlng: r.latlng, name: r.main });
+    const picked = search.results[i];
+    if (!picked || !end) return;
+    search.picked = end;
+    unresolved[end] = "";
+    clearHint(end);
+    inputs[end].value = picked.main;
+    hideSuggestions();
+    const current = state[end];
+    const same = current
+      && current.name === picked.main
+      && Math.abs(current.latlng.lat - picked.latlng.lat) < 1e-5
+      && Math.abs(current.latlng.lng - picked.latlng.lng) < 1e-5;
+    if (document.activeElement === inputs[end]) inputs[end].blur();
+    else search.picked = null;
+    if (!same) setEnd(end, { latlng: picked.latlng, name: picked.main });
+  }
+
+  function missPlace(end, typed, unavailable) {
+    unresolved[end] = typed;
+    hideSuggestions();
+    showHint(end, unavailable ? SEARCH_DOWN : MISSING_PLACE);
+  }
+
+  async function acceptPlace(end, reason) {
+    const input = inputs[end];
+    const typed = input.value.trim();
+    const epoch = placeEpoch[end];
+    resolving[end] = true;
+    try {
+      if (!typed) {
+        hideSuggestions();
+        clearHint(end);
+        unresolved[end] = "";
+        if (state[end]) setEnd(end, null);
+        return;
+      }
+      if (typed === fieldLabel(end)) {
+        closeSuggestions();
+        clearHint(end);
+        unresolved[end] = "";
+        return;
+      }
+      if (typed.length < 2) {
+        if (reason === "blur") missPlace(end, typed, false);
+        return;
+      }
+      const settled = search.end === end && search.query === typed && !search.timer && !search.controller;
+      if (settled && search.results.length) {
+        if (placeEpoch[end] !== epoch) return;
+        choose(reason === "blur" ? 0 : Math.max(0, search.active));
+        return;
+      }
+      clearTimeout(search.timer);
+      search.timer = 0;
+      const found = await ensureSearch(end, typed);
+      if (!found || placeEpoch[end] !== epoch) return;
+      if (reason === "blur" && document.activeElement === input) return;
+      if (input.value.trim() !== typed) return;
+      if (found.results.length) {
+        choose(reason === "blur" ? 0 : Math.max(0, search.active));
+        return;
+      }
+      missPlace(end, typed, found.unavailable);
+    } finally {
+      resolving[end] = false;
+    }
   }
 
   for (const end of ["from", "to"]) {
     const input = inputs[end];
     input.addEventListener("input", () => {
+      clearHint(end);
+      unresolved[end] = "";
       clearTimeout(search.timer);
+      search.timer = 0;
+      search.seq += 1;
+      search.liveSeq = search.seq;
+      if (search.controller) search.controller.abort();
+      search.controller = null;
+      search.results = [];
+      search.active = -1;
+      search.end = null;
+      search.query = "";
       const q = input.value.trim();
       if (q.length < 2) {
-        closeSuggestions();
+        hideSuggestions();
         return;
       }
-      search.timer = setTimeout(() => runSearch(end, q), 250);
+      search.timer = setTimeout(() => {
+        search.timer = 0;
+        ensureSearch(end, q);
+      }, 250);
     });
     input.addEventListener("keydown", (e) => {
       const n = search.results.length;
@@ -1351,22 +1517,34 @@
         input.setAttribute("aria-activedescendant", `place-${search.active}`);
       } else if (e.key === "Enter") {
         e.preventDefault();
-        if (n && search.end === end) choose(Math.max(0, search.active));
-        else if (input.value.trim().length >= 2) {
-          clearTimeout(search.timer);
-          runSearch(end, input.value.trim());
-        }
+        acceptPlace(end, "enter");
       } else if (e.key === "Escape") {
+        search.escape = end;
         closeSuggestions();
         input.blur();
       }
     });
     input.addEventListener("blur", () => {
+      resolving[end] = true;
       setTimeout(() => {
-        if (document.activeElement === input) return;
-        if (search.end === end) closeSuggestions();
-        if (!input.value.trim() && state[end]) setEnd(end, null);
-        else updateFields();
+        if (document.activeElement === input) {
+          resolving[end] = false;
+          return;
+        }
+        if (search.picked === end) {
+          search.picked = null;
+          resolving[end] = false;
+          return;
+        }
+        if (search.escape === end) {
+          search.escape = null;
+          resolving[end] = false;
+          unresolved[end] = "";
+          clearHint(end);
+          updateFields();
+          return;
+        }
+        acceptPlace(end, "blur");
       }, 120);
     });
   }
@@ -1479,8 +1657,12 @@
     results.innerHTML = `<p class="route-status">Finding walking routes…</p>`;
     const warn = document.getElementById("route-street-warn");
     if (warn) { warn.hidden = true; warn.textContent = ""; }
+    state.routes = [];
+    state.selected = -1;
     layers.routes.clearLayers();
     layers.rings.clearLayers();
+    syncRouteLegend();
+    notifyRoutes();
 
     const a = state.from.latlng;
     const b = state.to.latlng;
@@ -1521,7 +1703,15 @@
           if (!unique.some((u) => sameRoute(r, u))) unique.push(r);
         });
 
-      state.routes = unique.slice(0, 4);
+      const helpers = await nwDataReady.catch(() => null);
+      if (state.request !== controller) return;
+      const pick = helpers && typeof helpers.pickFastestAndSafest === "function"
+        ? helpers.pickFastestAndSafest
+        : pickFastestAndSafest;
+      let picked = pick(unique);
+      if (picked.length === 2 && sameRoute(picked[0], picked[1])) picked = [picked[0]];
+      if (!picked.length) throw new Error("No route found");
+      state.routes = picked.slice(0, 2);
       nameRoutes();
       state.selected = pickIndex(state.mode);
       renderRoutes(true);
@@ -1567,7 +1757,7 @@
       r.near.forEach((p) => { if (STREETISH.test(p.street)) tally[p.street] = (tally[p.street] || 0) + p.count; });
       const pick = Object.entries(tally).sort((a, b) => b[1] - a[1]).map(([s]) => s).find((s) => !used.has(s));
       if (pick) used.add(pick);
-      r.name = pick ? `Via ${pick}` : `Route ${i + 1}`;
+      r.name = pick ? `Via ${pick}` : "Walking route";
     });
   }
 
@@ -1579,26 +1769,67 @@
     return argmin((r) => r.exposure + r.duration / 1e6);
   }
 
+  // Mirrors pickFastestAndSafest in nw-data.mjs, for when that module cannot load.
+  function pickFastestAndSafest(routes) {
+    if (!Array.isArray(routes) || !routes.length) return [];
+    const list = routes.filter((route) => route && Number.isFinite(Number(route.duration)));
+    if (!list.length) return [];
+    const best = (score) => list.reduce((winner, route, index) => (
+      score(route) < score(list[winner]) ? index : winner
+    ), 0);
+    const fastest = best((route) => Number(route.duration));
+    const safest = best((route) => (Number(route.exposure) || 0) + Number(route.duration) / 1e6);
+    if (fastest === safest) return [list[fastest]];
+    return [list[fastest], list[safest]];
+  }
+
+  function roleTags(i) {
+    const tags = [];
+    if (pickIndex("fastest") === i) tags.push("fastest");
+    if (pickIndex("safest") === i) tags.push("safest");
+    return tags;
+  }
+
+  function roleLabel(i) {
+    const names = roleTags(i).map((tag) => (tag === "fastest" ? "Fastest" : "Safest"));
+    return names.join(" · ") || "Walking route";
+  }
+
+  function syncRouteLegend() {
+    const row = document.getElementById("legend-other");
+    const label = document.getElementById("legend-other-label");
+    if (!row || !label) return;
+    if (state.routes.length > 1 && state.selected >= 0) {
+      const other = state.routes.findIndex((_, index) => index !== state.selected);
+      label.textContent = roleLabel(other);
+      row.hidden = false;
+      return;
+    }
+    if (!state.routes.length) {
+      label.textContent = "Fastest / Safest";
+      row.hidden = false;
+      return;
+    }
+    row.hidden = true;
+  }
+
   function renderRoutes(fit) {
     layers.routes.clearLayers();
     layers.rings.clearLayers();
     const rs = state.routes;
     if (!rs.length) {
+      syncRouteLegend();
       notifyRoutes();
       return;
     }
 
-    const tags = rs.map(() => []);
-    tags[pickIndex("fastest")].push("fastest");
-    tags[pickIndex("safest")].push("safest");
-
     rs.forEach((r, i) => {
       if (i === state.selected) return;
       L.polyline(r.coords.map(([lng, lat]) => [lat, lng]), {
-        pane: "routes", color: "#4F6A8F", weight: 5, opacity: 0.85, bubblingMouseEvents: false,
+        pane: "routes", color: "#4F6A8F", weight: 5, opacity: 0.85, bubblingMouseEvents: false, className: "route-other",
       })
         .on("click", () => selectRoute(i))
-        .bindTooltip(r.name, { sticky: true })
+        .bindTooltip(roleLabel(i), { sticky: true })
         .addTo(layers.routes);
     });
 
@@ -1624,7 +1855,7 @@
     const results = document.getElementById("route-results");
     const cards = rs.map((r, i) => `
       <button class="route-card" data-route="${i}" aria-pressed="${i === state.selected}">
-        <span class="route-card-top"><span class="route-idx">R${i + 1}</span><strong>${r.name}</strong><span class="route-tags">${tags[i].map((t) => `<span class="tag tag-${t}">${t}</span>`).join("")}</span></span>
+        <span class="route-card-top"><span class="route-tags">${roleTags(i).map((t) => `<span class="tag tag-${t}">${t === "fastest" ? "Fastest" : "Safest"}</span>`).join("")}</span><strong>${esc(r.name)}</strong></span>
         <span class="route-stats">
           <span><small>Distance</small><b>${(r.distance / 1000).toFixed(1)}<i>km</i></b></span>
           <span><small>Walk</small><b>${Math.max(1, Math.round(r.duration / 60))}<i>min</i></b></span>
@@ -1641,11 +1872,19 @@
     if (!state.enabled.size) notes.push(`<p class="route-status warn">Every category is unticked, so nothing is being scored.</p>`);
     results.innerHTML = `<p class="route-status">Route found. We've got your back.</p>` + cards + notes.join("");
     updateRouteStreetWarn(sel);
+    syncRouteLegend();
     notifyRoutes();
   }
 
   function selectRoute(i) {
+    if (!state.routes[i]) return;
     state.selected = i;
+    const fastest = pickIndex("fastest");
+    const safest = pickIndex("safest");
+    if (fastest !== safest) state.mode = i === fastest ? "fastest" : "safest";
+    document.querySelectorAll(".modes [data-mode]").forEach((btn) => {
+      btn.setAttribute("aria-checked", String(btn.dataset.mode === state.mode));
+    });
     renderRoutes(false);
   }
   document.getElementById("route-results").addEventListener("click", (e) => {
