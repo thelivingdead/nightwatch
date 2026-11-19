@@ -2,7 +2,7 @@
 
 Night Watch is a tool for walking home in London after dark. It plots street-level crime from [police.uk](https://data.police.uk/) on a Leaflet map, then scores walking routes so you can choose a faster path or a safer one.  
 
- the static map itself: HTML, CSS and vanilla JavaScript, with no npm build.
+static map itself: HTML, CSS and vanilla JavaScript, with no npm build.
 
 ## Features
 
