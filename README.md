@@ -9,7 +9,7 @@ Night Watch is a tool for walking home in London after dark. It plots street-lev
 - **Route planner** — search a place (Photon / OpenStreetMap), pick start and end, and compare **Fastest**, **Balanced** and **Safest** walks from FOSSGIS OSRM. Incidents within about 40 m of the path count toward the score.
 - **London overview** — borough ranking for the current month.
 - **London's Darkest Streets** — ranked street list from `data/darkest-streets.json`, filterable by borough and crime type.
-- **Insights** — sidebar panel from `js/data/insights.js`: crime mix, concentration on a 200 m grid (including a Lorenz curve and Gini), Getis-Ord Gi\* violent-crime hot cells (off the map by default), borough location quotients, and a PCA scatter of similar boroughs. Figures are computed from the loaded month, not hardcoded.
+- **Insights** — sidebar panel from `js/data/insights.js`: crime mix, concentration on a 200 m grid (including a Lorenz curve and Gini), Getis-Ord Gi\* violent-crime hot cells (off the map by default), borough location quotients, and a PCA scatter of similar boroughs. Figures are computed from the loaded month.
 - **Details page** — ingest, scoring, routing and clustering notes, plus a sketched production stack and schema. The running site does not use that backend.
 
 
