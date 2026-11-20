@@ -19,7 +19,6 @@ cd nightswatch
 python3 -m http.server 8137
 ```
 
-Serve from the project root so `css/`, `js/`, `data/` and `media/` resolve.
 
 Routing, geocoding and map tiles are loaded from the public services below, so the planner needs a network connection.
 
