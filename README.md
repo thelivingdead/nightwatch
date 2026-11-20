@@ -19,7 +19,7 @@ cd nightswatch
 python3 -m http.server 8137
 ```
 
-Open [http://127.0.0.1:8137/](http://127.0.0.1:8137/). Serve from the project root so `css/`, `js/`, `data/` and `media/` resolve.
+Serve from the project root so `css/`, `js/`, `data/` and `media/` resolve.
 
 Routing, geocoding and map tiles are loaded from the public services below, so the planner needs a network connection.
 
