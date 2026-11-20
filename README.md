@@ -48,7 +48,7 @@ media/                  Intro video, poster, mark and favicon
 
 ## Data
 
-Street level crime comes from the [police.uk API](https://data.police.uk/docs/). The refresh scripts take the month from police.uk (`crime-last-updated` in the Node updater; `crimes-street-dates` in the Python builder). Locations are the approximate snap points police.uk publishes, not exact addresses. Records typically arrive about a month late.  has been reported, not what will happen tonight.
+Street level crime comes from the [police.uk API](https://data.police.uk/docs/). The refresh scripts take the month from police.uk (`crime-last-updated` in the Node updater; `crimes-street-dates` in the Python builder). Locations are the approximate snap points police.uk publishes, not exact addresses. Records typically arrive about a month late.  not what will happen tonight.
 
 Borough outlines are Local Authority Districts (ONS) for the 33 London areas, including the City of London.
 
