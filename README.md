@@ -5,7 +5,7 @@ Night Watch is a tool for walking home in London after dark. It plots street-lev
 
 ## Features
 
-- **Crime layers** — dots coloured by type, a heatmap when zoomed in,  when zoomed out. Optional DBSCAN hotspots run in the browser.
+- **Crime layers** — dots coloured by type, a heatmap when zoomed in,  out. Optional DBSCAN hotspots run in the browser.
 - **Route planner** — search a place (Photon / OpenStreetMap), pick start and end, and compare **Fastest** and **Safest** walks from FOSSGIS OSRM. Incidents within about 40 m of the path count toward the score.
 - **London overview** — borough ranking for the current month.
 - **London's Darkest Streets** — ranked street list from `data/darkest-streets.json`, filterable by borough and crime type.
