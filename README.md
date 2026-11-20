@@ -1,6 +1,6 @@
 # Night Watch
 
-Night Watch is a tool for walking home in London after dark. It plots street-level crime from [police.uk](https://data.police.uk/) on a Leaflet map, then scores walking routes so you can choose a faster path or a safer one.  
+Night Watch is a tool for walking home in London after dark. It plots street level crime from [police.uk](https://data.police.uk/) on a Leaflet map, then scores walking routes so you can choose a faster path or a safer one.  
 
 
 ## Features
