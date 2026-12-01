@@ -655,7 +655,7 @@ test("the map opens in 3D and can flatten", { timeout: 120000 }, async () => {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const seen = await openMap(page, "");
   const pitch = await page.evaluate(() => window.NW_map.getPitch());
-  assert.ok(pitch >= 50 && pitch <= 58, `pitch ${pitch}`);
+  assert.ok(pitch >= 60 && pitch <= 62, `pitch ${pitch}`);
   assert.equal((await page.locator(".nw-dim").innerText()).trim(), "3D");
   const extrusions = await page.evaluate(() => ({
     height: JSON.stringify(window.NW_map.getPaintProperty("nw-buildings", "fill-extrusion-height")),
@@ -663,12 +663,14 @@ test("the map opens in 3D and can flatten", { timeout: 120000 }, async () => {
   }));
   assert.match(extrusions.height, /render_height/);
   assert.match(extrusions.base, /render_min_height/);
+  const solid = await page.evaluate(() => window.NW_map.getPaintProperty("nw-buildings", "fill-extrusion-opacity"));
+  assert.ok(solid >= 0.97, `building opacity ${solid}`);
   await page.locator(".nw-dim").click();
   await page.waitForFunction(() => window.NW_map.getPitch() < 1);
   assert.equal((await page.locator(".nw-dim").innerText()).trim(), "2D");
   assert.equal(await page.evaluate(() => window.NW_map.getPaintProperty("nw-buildings", "fill-extrusion-height")), 0);
   await page.locator(".nw-dim").click();
-  await page.waitForFunction(() => window.NW_map.getPitch() > 48);
+  await page.waitForFunction(() => window.NW_map.getPitch() > 58);
   assert.match(await page.evaluate(() => JSON.stringify(window.NW_map.getPaintProperty("nw-buildings", "fill-extrusion-height"))), /render_height/);
   assert.deepEqual(seen.errors, []);
   await page.close();

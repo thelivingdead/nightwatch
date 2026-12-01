@@ -58,7 +58,8 @@
   const LABEL_ZOOM = 16;
   const HEX_COLORS = ["#2a0009", "#4A0010", "#7a0a1f", "#E8202A", "#FF4D1A", "#FF8A3D", "#FFC07A", "#FFD3A8"];
   const HEX_ALPHA = [0.35, 0.45, 0.55, 0.62, 0.7, 0.78, 0.85, 0.92];
-  const PITCH_3D = 54;
+  const PITCH_3D = 61;
+  const WALK_PITCH = 60;
   const BEARING_3D = -18;
   const STYLE_URL = "https://tiles.openfreemap.org/styles/dark";
 
@@ -215,7 +216,7 @@
     const gap = opts.gap ?? 40;
     const floating = getComputedStyle(sheet).position === "absolute";
     const left = floating ? sheet.offsetLeft + sheet.offsetWidth + gap : gap;
-    const pitch = view3d ? Math.min(58, Math.max(50, map.getPitch() || PITCH_3D)) : 0;
+    const pitch = view3d ? WALK_PITCH : 0;
     const camera = {
       padding: { top: NAV_HEIGHT + gap, bottom: gap + 24, left, right: gap + 12 },
       pitch,
@@ -227,19 +228,53 @@
     map.fitBounds(bounds, camera);
   }
 
+  const BUILDING_METRES = ["*", 1.22, ["case",
+    [">", ["to-number", ["get", "render_height"], 0], 0],
+    ["to-number", ["get", "render_height"], 0],
+    14,
+  ]];
   const BUILDING_HEIGHT = [
     "interpolate", ["linear"], ["zoom"],
-    13.6, 0,
-    14.7, ["case",
-      [">", ["to-number", ["get", "render_height"], 0], 0],
-      ["to-number", ["get", "render_height"], 0],
-      8,
-    ],
+    13.3, 0,
+    14.35, BUILDING_METRES,
   ];
   const BUILDING_BASE = [
     "interpolate", ["linear"], ["zoom"],
-    13.6, 0,
-    14.7, ["to-number", ["get", "render_min_height"], 0],
+    13.3, 0,
+    14.35, ["*", 1.22, ["to-number", ["get", "render_min_height"], 0]],
+  ];
+  const BUILDING_COLOR = [
+    "interpolate", ["linear"],
+    ["case",
+      [">", ["to-number", ["get", "render_height"], 0], 0],
+      ["to-number", ["get", "render_height"], 0],
+      14,
+    ],
+    0, "#262b34",
+    16, "#2c3340",
+    28, "#343b48",
+    48, "#3c4554",
+    80, "#464f61",
+  ];
+  const DOT_RADIUS = [
+    "interpolate", ["linear"], ["zoom"],
+    10, ["+", 2.2, ["*", 0.45, ["ln", ["+", ["get", "count"], 1]]]],
+    16, ["+", 6.5, ["*", 1.7, ["ln", ["+", ["get", "count"], 1]]]],
+  ];
+  const DOT_RADIUS_QUIET = [
+    "interpolate", ["linear"], ["zoom"],
+    10, ["+", 1.05, ["*", 0.14, ["ln", ["+", ["get", "count"], 1]]]],
+    16, ["+", 2.1, ["*", 0.38, ["ln", ["+", ["get", "count"], 1]]]],
+  ];
+  const DOT_GLOW = [
+    "interpolate", ["linear"], ["zoom"],
+    10, ["*", 2.15, ["+", 2.2, ["*", 0.45, ["ln", ["+", ["get", "count"], 1]]]]],
+    16, ["*", 2.15, ["+", 6.5, ["*", 1.7, ["ln", ["+", ["get", "count"], 1]]]]],
+  ];
+  const DOT_GLOW_QUIET = [
+    "interpolate", ["linear"], ["zoom"],
+    10, ["+", 2.2, ["*", 0.2, ["ln", ["+", ["get", "count"], 1]]]],
+    16, ["+", 4.2, ["*", 0.55, ["ln", ["+", ["get", "count"], 1]]]],
   ];
   let flattenTimer = 0;
 
@@ -251,31 +286,31 @@
   }
 
   function tintBasemap() {
-    paintOf("background", { "background-color": "#080D1A" });
-    paintOf("water", { "fill-color": "#071422" });
-    paintOf("waterway", { "line-color": "#0C2236" });
-    paintOf("landuse_residential", { "fill-color": "#0C1426" });
-    paintOf("landcover_wood", { "fill-color": "#0C181C" });
-    paintOf("landuse_park", { "fill-color": "#0E1C22" });
-    paintOf("landcover_ice_shelf", { "fill-color": "#080D1A" });
-    paintOf("landcover_glacier", { "fill-color": "#080D1A" });
-    paintOf("building", { "fill-color": "#141C30", "fill-outline-color": "#2A3C5C" });
-    paintOf("highway_path", { "line-color": "#1A2740" });
-    paintOf("highway_minor", { "line-color": "#243352" });
-    paintOf("highway_major_casing", { "line-color": "#152033" });
-    paintOf("highway_major_inner", { "line-color": "#31466A" });
-    paintOf("highway_major_subtle", { "line-color": "#2A3C5C" });
-    paintOf("highway_motorway_casing", { "line-color": "#1C2944" });
-    paintOf("highway_motorway_inner", { "line-color": "#3A4E72" });
-    paintOf("highway_motorway_subtle", { "line-color": "#2C4064" });
+    paintOf("background", { "background-color": "#14161b" });
+    paintOf("water", { "fill-color": "#0e1722" });
+    paintOf("waterway", { "line-color": "#122033" });
+    paintOf("landuse_residential", { "fill-color": "#171a20" });
+    paintOf("landcover_wood", { "fill-color": "#15201b" });
+    paintOf("landuse_park", { "fill-color": "#18221d" });
+    paintOf("landcover_ice_shelf", { "fill-color": "#14161b" });
+    paintOf("landcover_glacier", { "fill-color": "#14161b" });
+    paintOf("building", { "fill-color": "#1c2129", "fill-outline-color": "#3e4656" });
+    paintOf("highway_path", { "line-color": "#1e232c" });
+    paintOf("highway_minor", { "line-color": "#242933" });
+    paintOf("highway_major_casing", { "line-color": "#3e4656" });
+    paintOf("highway_major_inner", { "line-color": "#303644" });
+    paintOf("highway_major_subtle", { "line-color": "#303644" });
+    paintOf("highway_motorway_casing", { "line-color": "#3e4656" });
+    paintOf("highway_motorway_inner", { "line-color": "#3a4250" });
+    paintOf("highway_motorway_subtle", { "line-color": "#303644" });
     const layers = map.getStyle().layers || [];
     for (const layer of layers) {
       if (layer.type !== "symbol") continue;
       if (!/^(place_|highway_name|water_name)/.test(layer.id)) continue;
       paintOf(layer.id, {
-        "text-color": layer.id.startsWith("water") ? "#7F9BB3" : "#C5D0DC",
-        "text-halo-color": "rgba(5, 8, 16, 0.92)",
-        "text-halo-width": 1.2,
+        "text-color": layer.id.startsWith("water") ? "#9aa8b8" : "#d7dde6",
+        "text-halo-color": "rgba(12, 14, 18, 0.92)",
+        "text-halo-width": 1.25,
       });
     }
   }
@@ -284,20 +319,20 @@
     try {
       map.setLight({
         anchor: "viewport",
-        color: "#d7e9f8",
-        intensity: 0.46,
-        position: [1.15, 214, 42],
+        color: "#eef4ff",
+        intensity: 0.66,
+        position: [1.4, 130, 52],
       });
     } catch (err) { console.warn(err); }
     try {
       map.setSky({
-        "sky-color": "#070B14",
-        "horizon-color": "#16304A",
-        "sky-horizon-blend": 0.5,
-        "horizon-fog-blend": 0.55,
-        "fog-color": "#080D1A",
-        "fog-ground-blend": 0.25,
-        "atmosphere-blend": 0.35,
+        "sky-color": "#0c0e12",
+        "horizon-color": "#1c212b",
+        "sky-horizon-blend": 0.42,
+        "horizon-fog-blend": 0.72,
+        "fog-color": "#121418",
+        "fog-ground-blend": 0.38,
+        "atmosphere-blend": 0.5,
       });
     } catch (err) { console.warn(err); }
   }
@@ -316,12 +351,15 @@
       map.setLayoutProperty(id, "visibility", "visible");
       map.setPaintProperty(id, "fill-extrusion-height", BUILDING_HEIGHT);
       map.setPaintProperty(id, "fill-extrusion-base", BUILDING_BASE);
-      map.setPaintProperty(id, "fill-extrusion-opacity", 0.92);
-      if (map.getLayer("building")) map.setLayerZoomRange("building", 12, 14.2);
+      map.setPaintProperty(id, "fill-extrusion-opacity", 1);
+      map.setPaintProperty(id, "fill-extrusion-color", BUILDING_COLOR);
+      if (map.getLayer("nw-building-edge")) map.setLayoutProperty("nw-building-edge", "visibility", "visible");
+      if (map.getLayer("building")) map.setLayerZoomRange("building", 12, 14.15);
     } else {
       map.setPaintProperty(id, "fill-extrusion-height", 0);
       map.setPaintProperty(id, "fill-extrusion-base", 0);
       map.setPaintProperty(id, "fill-extrusion-opacity", 0);
+      if (map.getLayer("nw-building-edge")) map.setLayoutProperty("nw-building-edge", "visibility", "none");
       if (map.getLayer("building")) map.setLayerZoomRange("building", 12, 24);
       flattenTimer = setTimeout(() => {
         if (!view3d && map.getLayer(id)) map.setLayoutProperty(id, "visibility", "none");
@@ -353,6 +391,7 @@
     if (!animate || reduceMotion) map.jumpTo(camera);
     else map.easeTo(camera);
     syncDimButton();
+    syncCrimePresence();
   }
 
   const zoomInBtn = document.createElement("button");
@@ -456,7 +495,7 @@
       const camera = {
         center: [point[1], point[0]],
         zoom: 14,
-        pitch: view3d ? Math.min(58, Math.max(50, map.getPitch() || PITCH_3D)) : 0,
+        pitch: view3d ? PITCH_3D : 0,
         bearing: map.getBearing(),
       };
       if (reduceMotion) map.jumpTo(camera);
@@ -477,30 +516,38 @@
       ? "openmaptiles"
       : (Object.entries(sources).find(([, spec]) => spec.type === "vector") || ["openmaptiles"])[0];
     const firstSymbol = (style.layers || []).find((layer) => layer.type === "symbol");
+    const buildingFilter = ["all",
+      ["match", ["geometry-type"], ["Polygon", "MultiPolygon"], true, false],
+      ["!=", ["get", "hide_3d"], true],
+    ];
     map.addLayer({
       id: "nw-buildings",
       type: "fill-extrusion",
       source: vectorSource,
       "source-layer": "building",
-      minzoom: 13.5,
-      filter: ["all",
-        ["match", ["geometry-type"], ["Polygon", "MultiPolygon"], true, false],
-        ["!=", ["get", "hide_3d"], true],
-      ],
+      minzoom: 13.4,
+      filter: buildingFilter,
       paint: {
-        "fill-extrusion-color": [
-          "interpolate", ["linear"], ["coalesce", ["to-number", ["get", "render_height"], 0], 8],
-          0, "#141C30",
-          12, "#1A2540",
-          28, "#243352",
-          55, "#2E4064",
-          100, "#3A4E74",
-        ],
+        "fill-extrusion-color": BUILDING_COLOR,
         "fill-extrusion-height": BUILDING_HEIGHT,
         "fill-extrusion-base": BUILDING_BASE,
-        "fill-extrusion-opacity": 0.92,
+        "fill-extrusion-opacity": 1,
         "fill-extrusion-vertical-gradient": true,
       },
+    }, firstSymbol && firstSymbol.id);
+    map.addLayer({
+      id: "nw-building-edge",
+      type: "line",
+      source: vectorSource,
+      "source-layer": "building",
+      minzoom: 14.2,
+      filter: buildingFilter,
+      paint: {
+        "line-color": "#9aa6ba",
+        "line-width": ["interpolate", ["linear"], ["zoom"], 14.2, 0.25, 16.5, 0.7, 18, 1.05],
+        "line-opacity": 0.42,
+      },
+      layout: { "line-cap": "butt", "line-join": "miter" },
     }, firstSymbol && firstSymbol.id);
 
     map.addSource("nw-boroughs", {
@@ -555,23 +602,14 @@
         ],
       },
     });
-    const dotRadius = [
-      "interpolate", ["linear"], ["zoom"],
-      10, ["+", 2.2, ["*", 0.45, ["ln", ["+", ["get", "count"], 1]]]],
-      16, ["+", 6.5, ["*", 1.7, ["ln", ["+", ["get", "count"], 1]]]],
-    ];
     map.addLayer({
       id: "nw-dots-glow",
       type: "circle",
       source: "nw-crimes",
       paint: {
-        "circle-radius": [
-          "interpolate", ["linear"], ["zoom"],
-          10, ["*", 2.15, ["+", 2.2, ["*", 0.45, ["ln", ["+", ["get", "count"], 1]]]]],
-          16, ["*", 2.15, ["+", 6.5, ["*", 1.7, ["ln", ["+", ["get", "count"], 1]]]]],
-        ],
+        "circle-radius": DOT_GLOW,
         "circle-color": ["get", "color"],
-        "circle-opacity": 0.34,
+        "circle-opacity": 0.28,
         "circle-blur": 0.85,
         "circle-pitch-alignment": "viewport",
       },
@@ -582,10 +620,10 @@
       source: "nw-crimes",
       layout: { "circle-sort-key": ["-", 20, ["get", "type"]] },
       paint: {
-        "circle-radius": dotRadius,
+        "circle-radius": DOT_RADIUS,
         "circle-color": ["get", "color"],
-        "circle-opacity": ["interpolate", ["linear"], ["zoom"], 9, 0.72, 13, 0.94],
-        "circle-blur": 0.12,
+        "circle-opacity": ["interpolate", ["linear"], ["zoom"], 9, 0.72, 13, 0.92],
+        "circle-blur": 0.08,
         "circle-pitch-alignment": "viewport",
         "circle-stroke-width": 0.6,
         "circle-stroke-color": "rgba(255, 244, 232, 0.8)",
@@ -971,21 +1009,39 @@
     else setTimeout(run, 400);
   }
 
+  function routeFocus() {
+    return view3d && state.routes.length > 0;
+  }
+
+  function syncCrimePresence() {
+    if (!ready || !map.getLayer("nw-dots")) return;
+    const quiet = routeFocus();
+    const dotsOn = checked("layer-dots");
+    map.setPaintProperty("nw-dots", "circle-radius", quiet ? DOT_RADIUS_QUIET : DOT_RADIUS);
+    map.setPaintProperty("nw-dots", "circle-opacity", quiet ? 0.24 : ["interpolate", ["linear"], ["zoom"], 9, 0.72, 13, 0.92]);
+    map.setPaintProperty("nw-dots", "circle-blur", quiet ? 0.62 : 0.08);
+    map.setPaintProperty("nw-dots", "circle-stroke-width", quiet ? 0 : 0.6);
+    map.setPaintProperty("nw-dots-glow", "circle-radius", quiet ? DOT_GLOW_QUIET : DOT_GLOW);
+    map.setPaintProperty("nw-dots-glow", "circle-opacity", quiet ? 0.08 : 0.28);
+    if (map.getLayer("nw-raw")) map.setPaintProperty("nw-raw", "circle-opacity", quiet ? 0.1 : 0.5);
+    setVis("nw-heat", map.getZoom() > AREA_MAX_ZOOM && checked("layer-heat") && !quiet);
+    setVis("nw-dot-labels", dotsOn && !quiet);
+  }
+
   function syncZoomLayers() {
     if (!ready) return;
     const z = map.getZoom();
     const detail = z > AREA_MAX_ZOOM;
     const dots = checked("layer-dots");
     drawAreas();
-    setVis("nw-heat", detail && checked("layer-heat"));
     setVis("nw-dots", dots);
     setVis("nw-dots-glow", dots);
-    setVis("nw-dot-labels", dots);
     if (detail) loadRawCrimes();
     setVis("nw-raw", detail && dots && rawReady);
     setVis("nw-boroughs", checked("layer-boroughs"));
     setVis("nw-borough-labels", checked("layer-boroughs"));
     if (!dots) hideTip();
+    syncCrimePresence();
     updateHint();
   }
 
@@ -1463,6 +1519,7 @@
     document.querySelectorAll("#presets .chip").forEach((c) => c.setAttribute("aria-pressed", "false"));
     syncRouteLegend();
     notifyRoutes();
+    syncCrimePresence();
   }
 
   function clearRoute() {
@@ -1922,6 +1979,7 @@
     clearRouteGraphics();
     syncRouteLegend();
     notifyRoutes();
+    syncCrimePresence();
 
     const a = state.from.latlng;
     const b = state.to.latlng;
@@ -2125,6 +2183,7 @@
       syncRouteLegend();
       notifyRoutes();
       drawRouteLayers(false);
+      syncCrimePresence();
       return;
     }
     if (fit) pendingFit = true;
@@ -2151,6 +2210,7 @@
     updateRouteStreetWarn(rs[state.selected]);
     syncRouteLegend();
     notifyRoutes();
+    syncCrimePresence();
   }
 
   function selectRoute(i) {
@@ -2239,7 +2299,7 @@
     const camera = {
       center: [street.lng, street.lat],
       zoom: 16,
-      pitch: view3d ? Math.min(58, Math.max(50, map.getPitch() || PITCH_3D)) : 0,
+      pitch: view3d ? PITCH_3D : 0,
       bearing: map.getBearing(),
     };
     if (reduceMotion) map.jumpTo(camera);
@@ -2339,7 +2399,7 @@
       const camera = {
         center: [(westB + eastB) / 2, (south + northB) / 2],
         zoom: 16,
-        pitch: view3d ? Math.min(58, Math.max(50, map.getPitch() || PITCH_3D)) : 0,
+        pitch: view3d ? PITCH_3D : 0,
         bearing: map.getBearing(),
       };
       if (reduceMotion) map.jumpTo(camera);

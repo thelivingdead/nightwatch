@@ -363,7 +363,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line);
 }
-.map-app #leaflet { position: absolute; inset: 0; z-index: 0; background: var(--bg); }
+.map-app #leaflet { position: absolute; inset: 0; z-index: 0; background: #14161b; }
 .map-app .leaflet-top, .map-app .maplibregl-ctrl-top-right { top: 64px; right: 10px; }
 
 .sheet {
@@ -1051,7 +1051,7 @@ body.is-sheet-resizing .leaflet-container { pointer-events: none; }
 .route-glow { filter: drop-shadow(0 0 6px rgba(127, 212, 255, 0.9)) drop-shadow(0 0 16px rgba(127, 212, 255, 0.5)); }
 .hotspot-shape { filter: drop-shadow(0 0 8px rgba(255, 31, 75, 0.7)); }
 
-.maplibregl-map { font-family: var(--font-mono); background: var(--bg); }
+.maplibregl-map { font-family: var(--font-mono); background: #14161b; }
 .maplibregl-canvas-container.maplibregl-interactive,
 .maplibregl-canvas-container.maplibregl-interactive .maplibregl-canvas { cursor: crosshair; }
 #leaflet.is-rotating, #leaflet.is-rotating .maplibregl-canvas { cursor: grabbing; }
