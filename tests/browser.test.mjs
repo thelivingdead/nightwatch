@@ -93,9 +93,8 @@ async function openMap(page, search) {
   const skip = page.locator("#skip-intro");
   if (await skip.count()) await skip.click({ timeout: 4000 }).catch(() => {});
   await page.waitForFunction(() => !document.getElementById("intro-cover"));
-  await page.waitForSelector(".leaflet-container");
-  await page.waitForSelector(".nw-dots");
-  await page.waitForFunction(() => window.NW_planner && window.NW_map);
+  await page.waitForSelector("#leaflet.maplibregl-map");
+  await page.waitForFunction(() => window.NW_planner && window.NW_map && window.NW_map.__nwReady);
   return { errors, writes, supabase };
 }
 
@@ -115,7 +114,15 @@ before(async () => {
   base = `http://127.0.0.1:${server.address().port}`;
   browser = await chromium.launch({
     executablePath: "/usr/local/bin/google-chrome",
-    args: ["--no-sandbox", "--disable-dev-shm-usage"],
+    args: [
+      "--no-sandbox",
+      "--disable-dev-shm-usage",
+      "--use-gl=angle",
+      "--use-angle=swiftshader",
+      "--enable-webgl",
+      "--ignore-gpu-blocklist",
+      "--enable-unsafe-swiftshader",
+    ],
   });
 });
 
@@ -170,8 +177,10 @@ test("map stays anonymous and the account section sits below it", { timeout: 120
   assert.equal((await page.locator(".map-legend").innerText()).includes("Unverified report"), false);
   assert.equal((await page.locator(".map-legend").innerText()).includes("Alternative"), false);
   assert.match(await page.locator("#legend-other-label").innerText(), /Fastest \/ Safest/);
-  const dotWidth = await page.locator(".nw-dots").evaluate((el) => el.width);
+  const dotWidth = await page.locator("#leaflet canvas.maplibregl-canvas").evaluate((el) => el.width);
   assert.ok(dotWidth > 0);
+  const crimeDots = await page.evaluate(() => window.NW_map.__nwCrimeCount);
+  assert.ok(crimeDots > 1000);
   const placed = await page.evaluate(() => {
     const mapBox = document.getElementById("map").getBoundingClientRect();
     const accountBox = document.getElementById("account").getBoundingClientRect();
@@ -238,7 +247,7 @@ test("only fastest and safest draw a route", { timeout: 120000 }, async () => {
     await page.locator(`.modes [data-mode="${mode}"]`).click();
     assert.equal(await page.locator(`.modes [data-mode="${mode}"]`).getAttribute("aria-checked"), "true");
     assert.equal(await page.locator(".route-card").count(), 1);
-    assert.ok(await page.locator(".leaflet-routes-pane path").count() > 0);
+    await page.waitForFunction(() => (window.NW_map.__nwRouteCount || 0) > 0);
   }
   assert.equal((await page.locator("body").innerText()).toLowerCase().includes("balanced"), false);
   const modesShot = path.join(shots, "route-modes.png");
@@ -521,7 +530,7 @@ test("a typed place is kept on enter and on blur", { timeout: 120000 }, async ()
     const centre = window.NW_map.getCenter();
     return Math.abs(centre.lat - 51.5055) < 0.01 && Math.abs(centre.lng + 0.0754) < 0.01;
   });
-  await page.waitForSelector(".leaflet-marker-pane .nw-pin");
+  await page.waitForSelector("#leaflet .nw-pin");
   const fromShot = path.join(shots, "from-enter.png");
   await page.locator("#map").screenshot({ path: fromShot });
   keep("screenshot_from_enter.png", fromShot);
@@ -620,15 +629,15 @@ test("a search draws only the fastest and safest lines", { timeout: 120000 }, as
   assert.match(cards.join("\n"), /fastest/i);
   assert.match(cards.join("\n"), /safest/i);
   assert.doesNotMatch(cards.join("\n"), /\bR\d\b/);
-  assert.equal(await page.locator(".route-other").count(), 1);
-  assert.ok(await page.locator(".route-glow").count() >= 1);
+  assert.equal(await page.evaluate(() => window.NW_map.__nwOtherCount), 1);
+  assert.ok(await page.evaluate(() => Boolean(window.NW_map.getLayer("nw-route-glow"))));
   assert.equal(await page.locator("#legend-other").isHidden(), false);
   assert.match(await page.locator("#legend-other-label").innerText(), /fastest|safest/i);
   assert.equal((await page.locator(".map-legend").innerText()).includes("Alternative"), false);
   const kilometres = cards.map((text) => Number((text.match(/(\d+\.\d)\s*km/) || [])[1]));
   assert.ok(kilometres.every((km) => km > 0 && km < 2.5), `unexpected distances ${kilometres.join(", ")}`);
 
-  await page.waitForFunction(() => document.querySelectorAll(".leaflet-tile-loaded").length >= 1, null, { timeout: 8000 }).catch(() => {});
+  await page.waitForFunction(() => window.NW_map && window.NW_map.areTilesLoaded(), null, { timeout: 8000 }).catch(() => {});
   const routeShot = path.join(shots, "two-routes.png");
   await page.locator("#map").screenshot({ path: routeShot });
   keep("screenshot_two_routes.png", routeShot);
@@ -636,13 +645,36 @@ test("a search draws only the fastest and safest lines", { timeout: 120000 }, as
   many = false;
   await page.locator("#presets .chip").first().click();
   await page.waitForFunction(() => document.querySelectorAll(".route-card").length === 1);
-  assert.equal(await page.locator(".route-other").count(), 0);
+  assert.equal(await page.evaluate(() => window.NW_map.__nwOtherCount), 0);
   assert.equal((await page.locator("#route-results").innerText()).includes("Alternative"), false);
   assert.deepEqual(errors, []);
   await page.close();
 });
 
-test("the map and navigation match the original page", { timeout: 120000 }, async () => {
+test("the map opens in 3D and can flatten", { timeout: 120000 }, async () => {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const seen = await openMap(page, "");
+  const pitch = await page.evaluate(() => window.NW_map.getPitch());
+  assert.ok(pitch >= 50 && pitch <= 58, `pitch ${pitch}`);
+  assert.equal((await page.locator(".nw-dim").innerText()).trim(), "3D");
+  const extrusions = await page.evaluate(() => ({
+    height: JSON.stringify(window.NW_map.getPaintProperty("nw-buildings", "fill-extrusion-height")),
+    base: JSON.stringify(window.NW_map.getPaintProperty("nw-buildings", "fill-extrusion-base")),
+  }));
+  assert.match(extrusions.height, /render_height/);
+  assert.match(extrusions.base, /render_min_height/);
+  await page.locator(".nw-dim").click();
+  await page.waitForFunction(() => window.NW_map.getPitch() < 1);
+  assert.equal((await page.locator(".nw-dim").innerText()).trim(), "2D");
+  assert.equal(await page.evaluate(() => window.NW_map.getPaintProperty("nw-buildings", "fill-extrusion-height")), 0);
+  await page.locator(".nw-dim").click();
+  await page.waitForFunction(() => window.NW_map.getPitch() > 48);
+  assert.match(await page.evaluate(() => JSON.stringify(window.NW_map.getPaintProperty("nw-buildings", "fill-extrusion-height"))), /render_height/);
+  assert.deepEqual(seen.errors, []);
+  await page.close();
+});
+
+test("the planner and navigation stay familiar beside the 3D map", { timeout: 120000 }, async () => {
   const mainDir = "/tmp/nw-main";
   if (!existsSync(path.join(mainDir, "index.html"))) {
     execFileSync("git", ["worktree", "add", "--detach", mainDir, "origin/main"], { cwd: root });
@@ -651,14 +683,19 @@ test("the map and navigation match the original page", { timeout: 120000 }, asyn
   const mainBase = `http://127.0.0.1:${mainServer.address().port}`;
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
 
-  async function capture(url, name) {
+  async function capture(url, name, libre) {
     const page = await context.newPage();
     await page.goto(`${url}/index.html#map`, { waitUntil: "domcontentloaded" });
     const skip = page.locator("#skip-intro");
     if (await skip.count()) await skip.click({ timeout: 4000 }).catch(() => {});
     await page.waitForFunction(() => !document.getElementById("intro-cover"));
-    await page.waitForSelector(".nw-dots");
-    await page.waitForFunction(() => document.querySelectorAll(".leaflet-tile-loaded").length >= 4);
+    if (libre) {
+      await page.waitForSelector("#leaflet.maplibregl-map");
+      await page.waitForFunction(() => window.NW_map && window.NW_map.__nwReady);
+    } else {
+      await page.waitForSelector(".nw-dots");
+      await page.waitForFunction(() => document.querySelectorAll(".leaflet-tile-loaded").length >= 1, null, { timeout: 8000 }).catch(() => {});
+    }
     await page.addStyleTag({ content: ".modes{visibility:hidden !important}" });
     const mapFile = path.join(shots, `${name}-map.png`);
     const navFile = path.join(shots, `${name}-nav.png`);
@@ -668,25 +705,24 @@ test("the map and navigation match the original page", { timeout: 120000 }, asyn
     return { mapFile, navFile };
   }
 
-  const mainShots = await capture(mainBase, "first-half-main");
-  const branchShots = await capture(base, "first-half-branch");
+  const mainShots = await capture(mainBase, "first-half-main", false);
+  const branchShots = await capture(base, "first-half-branch", true);
   keep("screenshot_first_half_main.png", mainShots.mapFile);
   keep("screenshot_first_half_branch.png", branchShots.mapFile);
 
-  function difference(aPath, bPath, { ignoreLeft = 0 } = {}) {
+  function difference(aPath, bPath, { ignoreLeft = 0, ignoreFrom = 0 } = {}) {
     const a = PNG.sync.read(readFileSync(aPath));
     const b = PNG.sync.read(readFileSync(bPath));
     assert.equal(a.width, b.width);
     assert.equal(a.height, b.height);
-    if (ignoreLeft > 0) {
-      for (let y = 0; y < a.height; y++) {
-        for (let x = 0; x < ignoreLeft && x < a.width; x++) {
-          const i = (a.width * y + x) << 2;
-          a.data[i] = b.data[i];
-          a.data[i + 1] = b.data[i + 1];
-          a.data[i + 2] = b.data[i + 2];
-          a.data[i + 3] = b.data[i + 3];
-        }
+    for (let y = 0; y < a.height; y++) {
+      for (let x = 0; x < a.width; x++) {
+        if (x >= ignoreLeft && (ignoreFrom <= 0 || x < ignoreFrom)) continue;
+        const i = (a.width * y + x) << 2;
+        a.data[i] = b.data[i];
+        a.data[i + 1] = b.data[i + 1];
+        a.data[i + 2] = b.data[i + 2];
+        a.data[i + 3] = b.data[i + 3];
       }
     }
     const diff = new PNG({ width: a.width, height: a.height });
@@ -694,9 +730,9 @@ test("the map and navigation match the original page", { timeout: 120000 }, asyn
     return mismatched / (a.width * a.height);
   }
 
-  const mapDiff = difference(mainShots.mapFile, branchShots.mapFile);
+  const sheetDiff = difference(mainShots.mapFile, branchShots.mapFile, { ignoreFrom: 420 });
   const navDiff = difference(mainShots.navFile, branchShots.navFile, { ignoreLeft: 360 });
-  assert.ok(mapDiff < 0.02, `map first half differs by ${(mapDiff * 100).toFixed(2)}%`);
+  assert.ok(sheetDiff < 0.02, `planner sheet differs by ${(sheetDiff * 100).toFixed(2)}%`);
   assert.ok(navDiff < 0.02, `navigation links differ by ${(navDiff * 100).toFixed(2)}%`);
   await context.close();
   await new Promise((resolve) => mainServer.close(resolve));

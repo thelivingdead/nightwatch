@@ -11,8 +11,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,300;0,400;0,500;0,600;0,700;1,400&family=Pirata+One&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.17.0/dist/maplibre-gl.css">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-  <link rel="stylesheet" href="css/styles.css?v=routes-2">
+  <link rel="stylesheet" href="css/styles.css?v=3d-1">
 </head>
 <body>
 
@@ -344,20 +345,19 @@
         <a href="details.html#data-model">Data model</a>
       </nav>
       <p class="footer-credits">Crime data from <a href="https://data.police.uk/" target="_blank" rel="noopener">police.uk</a>, containing public sector information licensed under the <a href="https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/" target="_blank" rel="noopener">Open Government Licence v3.0</a>.
-        Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, basemap © <a href="https://www.esri.com/" target="_blank" rel="noopener">Esri</a>. Walking routes by <a href="https://routing.openstreetmap.de/about.html" target="_blank" rel="noopener">FOSSGIS OSRM</a>.</p>
+        Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, © <a href="https://openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a>, rendered by <a href="https://openfreemap.org/" target="_blank" rel="noopener">OpenFreeMap</a>. Walking routes by <a href="https://routing.openstreetmap.de/about.html" target="_blank" rel="noopener">FOSSGIS OSRM</a>.</p>
     </div>
   </footer>
 
+  <script src="https://unpkg.com/maplibre-gl@5.17.0/dist/maplibre-gl.js"></script>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://unpkg.com/leaflet-rotate@0.2.8/dist/leaflet-rotate-src.js"></script>
-  <script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
   <script src="js/data/boroughs.js?v=glass-2"></script>
   <script src="js/data/london.js?v=glass-2"></script>
   <script src="js/data/insights.js?v=insights-1"></script>
   <script src="js/app.js?v=glass-2"></script>
-  <script src="js/map.js?v=routes-2"></script>
+  <script src="js/map.js?v=3d-1"></script>
   <script src="js/insights.js?v=insights-1"></script>
   <script src="js/sheet-resize.js?v=glass-2"></script>
-  <script type="module" src="js/account.mjs?v=picker-1"></script>
+  <script type="module" src="js/account.mjs?v=3d-1"></script>
 </body>
 </html>

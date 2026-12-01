@@ -4,7 +4,7 @@
   const el = document.getElementById("leaflet");
   const LD = window.NW_LONDON;
   const OUTLINES = window.NW_BOROUGHS;
-  if (!window.L || !LD || !OUTLINES) {
+  if (!window.maplibregl || !LD || !OUTLINES) {
     el.innerHTML = '<p style="padding:24px;color:#9AA8B8">The map could not load. Check your connection and refresh.</p>';
     return;
   }
@@ -28,7 +28,6 @@
   const catLabel = (slug) => (CATEGORY_META[slug] || [slug.replace(/-/g, " ").replace(/^./, (c) => c.toUpperCase())])[0];
   const catWeight = (slug) => (CATEGORY_META[slug] || [null, 1.0])[1];
 
-  // The eight map colours live in the stylesheet as --crime-*, most serious first.
   const css = getComputedStyle(document.documentElement);
   const cssVar = (name) => css.getPropertyValue(name).trim();
   const CRIME_TYPES = [
@@ -47,8 +46,8 @@
   LD.categories.forEach((c) => {
     if (!(c in typeIndex)) { typeIndex[c] = OTHER; CRIME_TYPES[OTHER].cats.push(c); }
   });
-  const ACCENT = cssVar("--nights-watch");
-  const DANGER = cssVar("--crime-violent");
+  const ACCENT = cssVar("--nights-watch") || "#8FDCFF";
+  const DANGER = cssVar("--crime-violent") || "#FF1F4B";
 
   const BUFFER_M = 40;
   const SCORE_REF = 150;
@@ -59,6 +58,9 @@
   const LABEL_ZOOM = 16;
   const HEX_COLORS = ["#2a0009", "#4A0010", "#7a0a1f", "#E8202A", "#FF4D1A", "#FF8A3D", "#FFC07A", "#FFD3A8"];
   const HEX_ALPHA = [0.35, 0.45, 0.55, 0.62, 0.7, 0.78, 0.85, 0.92];
+  const PITCH_3D = 54;
+  const BEARING_3D = -18;
+  const STYLE_URL = "https://tiles.openfreemap.org/styles/dark";
 
   const PRESETS = [
     { label: "Oxford Circus → Covent Garden", from: [51.5152, -0.1419, "Oxford Circus"], to: [51.5129, -0.1243, "Covent Garden"] },
@@ -68,15 +70,14 @@
 
   const monthLabel = new Date(LD.month + "-01T00:00:00").toLocaleDateString("en-GB", { month: "long", year: "numeric" });
   const fmt = (n) => n.toLocaleString("en-GB");
+  const emptyFC = () => ({ type: "FeatureCollection", features: [] });
 
-  /* Local projection in metres around central London */
   const origin = { lat: 51.5072, lng: -0.1276 };
   const kx = 111320 * Math.cos((origin.lat * Math.PI) / 180);
   const ky = 110540;
   const project = (lat, lng) => [(lng - origin.lng) * kx, (lat - origin.lat) * ky];
-  const unproject = (x, y) => L.latLng(origin.lat + y / ky, origin.lng + x / kx);
+  const unproject = (x, y) => ({ lat: origin.lat + y / ky, lng: origin.lng + x / kx });
 
-  /* Data: one entry per snapped location, with counts per category */
   const locations = (() => {
     const [south, west] = LD.origin;
     const byKey = new Map();
@@ -87,8 +88,7 @@
         const lat = south + dy / 1e5;
         const lng = west + dx / 1e5;
         const [x, y] = project(lat, lng);
-        const world = L.CRS.EPSG3857.latLngToPoint(L.latLng(lat, lng), 0);
-        loc = { lat, lng, x, y, px: world.x, py: world.y, street: LD.streets[si], cats: {} };
+        loc = { lat, lng, x, y, street: LD.streets[si], cats: {} };
         byKey.set(key, loc);
       }
       const cat = LD.categories[ci];
@@ -141,126 +141,666 @@
     rankExpanded: false,
   };
   let reportPick = null;
+  let ready = false;
+  let view3d = true;
+  let pendingFit = false;
+  let hoveredBorough = null;
   const checked = (id) => document.getElementById(id).checked;
-
-  /* Map + panes */
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const NEEDLE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path class="needle-n" d="M12 2.5 15.2 12H8.8z"/><path class="needle-s" d="M12 21.5 8.8 12h6.4z"/><circle class="needle-pin" cx="12" cy="12" r="1.6"/></svg>';
-  if (L.Control.Rotate) {
-    // The compass only reports the bearing and turns the map back to north; rotating happens on the map itself.
-    L.Control.Rotate.include({
-      onAdd(m) {
-        const box = L.DomUtil.create("div", "leaflet-control-rotate");
-        this._link = L.DomUtil.create("a", "leaflet-control-rotate-toggle", box);
-        this._link.href = "#";
-        this._link.setAttribute("role", "button");
-        this._arrow = L.DomUtil.create("span", "leaflet-control-rotate-arrow", this._link);
-        this._arrow.innerHTML = NEEDLE;
-        this._readout = L.DomUtil.create("span", "leaflet-control-rotate-readout", box);
-        L.DomEvent.disableClickPropagation(box);
-        L.DomEvent.on(this._link, "click", (e) => { L.DomEvent.preventDefault(e); faceNorth(); });
-        m.on("rotate", this._restyle, this);
-        this._restyle();
-        return box;
-      },
-      _restyle() {
-        const bearing = this._map.getBearing();
-        const deg = Math.round(bearing) % 360;
-        const label = deg ? `Map turned ${deg}° from north. Click to face north` : "Map faces north";
-        this._arrow.style.transform = `rotate(${bearing}deg)`;
-        this._link.title = label;
-        this._link.setAttribute("aria-label", label);
-        this._readout.textContent = `${deg}°`;
-        this._readout.hidden = !deg;
-      },
-    });
-  }
 
-  // shiftKeyRotate is off because the plugin re-enables wheel zoom on every plain scroll, which traps the page.
-  const map = L.map(el, {
-    zoomControl: false, scrollWheelZoom: false, boxZoom: false, minZoom: 9, zoomSnap: 0.25, maxBoundsViscosity: 0.8,
-    rotate: true, bearing: 0, touchRotate: true, shiftKeyRotate: false, rotateControl: false,
+  const NEEDLE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path class="needle-n" d="M12 2.5 15.2 12H8.8z"/><path class="needle-s" d="M12 21.5 8.8 12h6.4z"/><circle class="needle-pin" cx="12" cy="12" r="1.6"/></svg>';
+
+  let west = 180; let south = 90; let east = -180; let north = -90;
+  boroughs.forEach((b) => {
+    west = Math.min(west, b.bbox[0]);
+    south = Math.min(south, b.bbox[1]);
+    east = Math.max(east, b.bbox[2]);
+    north = Math.max(north, b.bbox[3]);
+  });
+  const spanX = east - west;
+  const spanY = north - south;
+  const londonBounds = [[west - spanX * 0.25, south - spanY * 0.25], [east + spanX * 0.25, north + spanY * 0.25]];
+
+  const map = new maplibregl.Map({
+    container: el,
+    style: STYLE_URL,
+    center: [-0.1348, 51.5136],
+    zoom: 15.45,
+    bearing: BEARING_3D,
+    pitch: PITCH_3D,
+    minZoom: 9,
+    maxZoom: 18.5,
+    maxPitch: 67,
+    hash: false,
+    attributionControl: true,
+    dragRotate: true,
+    pitchWithRotate: true,
+    touchPitch: true,
+    boxZoom: false,
+    fadeDuration: 80,
+    canvasContextAttributes: { antialias: true, preserveDrawingBuffer: true },
+    maxBounds: londonBounds,
   });
   window.NW_map = map;
-  L.control.zoom({ position: "topright" }).addTo(map);
-  // Added after the zoom buttons so the compass sits beneath them.
-  if (L.control.rotate) L.control.rotate({ position: "topright", closeOnZeroBearing: false }).addTo(map);
-  map.attributionControl.setPrefix(false);
+  map.__nwCrimeCount = 0;
+  map.__nwRouteCount = 0;
+  map.__nwOtherCount = 0;
+  map.scrollZoom.disable();
+  el.addEventListener("pointerdown", () => map.scrollZoom.enable());
+  el.addEventListener("mouseleave", () => map.scrollZoom.disable());
 
-  // The map sits inside a scrolling page, so the wheel only zooms once someone has clicked into it.
-  map.on("focus mousedown", () => map.scrollWheelZoom.enable());
-  map.on("blur", () => map.scrollWheelZoom.disable());
-  el.addEventListener("mouseleave", () => map.scrollWheelZoom.disable());
+  map.setView = (center, zoom, options = {}) => {
+    const lat = Array.isArray(center) ? center[0] : center.lat;
+    const lng = Array.isArray(center) ? center[1] : center.lng;
+    const camera = {
+      center: [lng, lat],
+      zoom: zoom == null ? map.getZoom() : zoom,
+      bearing: map.getBearing(),
+      pitch: view3d ? map.getPitch() : 0,
+    };
+    if (options.animate === false || reduceMotion) map.jumpTo(camera);
+    else map.easeTo({ ...camera, duration: 650, easing: (t) => 1 - (1 - t) ** 3 });
+    return map;
+  };
+  map.invalidateSize = () => {
+    map.resize();
+    return map;
+  };
+  map.closePopup = () => { if (popup) popup.remove(); };
 
-  // Keep fitted content clear of the fixed nav and of the panel when it floats over the map.
   const NAV_HEIGHT = 64;
   const sheet = document.getElementById("sheet");
   function fitTo(bounds, opts = {}) {
+    if (!bounds) return;
     const gap = opts.gap ?? 40;
     const floating = getComputedStyle(sheet).position === "absolute";
-    const tl = L.point(floating ? sheet.offsetLeft + sheet.offsetWidth + gap : gap, NAV_HEIGHT + gap);
-    const br = L.point(gap, gap);
-    const zoom = Math.min(map.getBoundsZoom(bounds, false, tl.add(br)), opts.maxZoom ?? Infinity);
-    // The padding is on screen, so turn its offset through the bearing before moving the centre.
-    const { cos, sin } = screenFrame(map);
-    const v = br.subtract(tl).divideBy(2);
-    const mid = map.project(bounds.getSouthWest(), zoom).add(map.project(bounds.getNorthEast(), zoom)).divideBy(2);
-    map.setView(map.unproject(mid.add([v.x * cos + v.y * sin, v.y * cos - v.x * sin]), zoom), zoom, { animate: opts.animate });
+    const left = floating ? sheet.offsetLeft + sheet.offsetWidth + gap : gap;
+    const pitch = view3d ? Math.min(58, Math.max(50, map.getPitch() || PITCH_3D)) : 0;
+    const camera = {
+      padding: { top: NAV_HEIGHT + gap, bottom: gap + 24, left, right: gap + 12 },
+      pitch,
+      bearing: map.getBearing(),
+      maxZoom: opts.maxZoom ?? 16.4,
+      linear: true,
+      duration: opts.animate === false || reduceMotion ? 0 : 850,
+    };
+    map.fitBounds(bounds, camera);
   }
-  // With rotation on, map-aligned panes belong in the plugin's rotating pane; markers expect the upright one.
-  const pane = (name, z, cls, parent = "rotatePane") => {
-    const p = map.createPane(name, map.getPane(parent));
-    p.style.zIndex = z;
-    if (cls) p.classList.add(cls);
-  };
-  pane("areas", 405);
-  pane("boroughs", 415);
-  pane("hotspots", 420);
-  pane("dots", 430);
-  pane("rawCrimes", 435);
-  pane("labels", 440, "labels-pane");
-  pane("boroughLabels", 445, "labels-pane", "norotatePane");
-  pane("rings", 455);
-  pane("routes", 460);
-  pane("darkest", 448);
-  pane("giCells", 449);
-  const giPane = map.getPane("giCells");
-  if (giPane) giPane.style.pointerEvents = "none";
 
-  const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/";
-  L.tileLayer(`${ESRI}World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}`, {
-    maxZoom: 19,
-    maxNativeZoom: 16,
-    attribution: 'Basemap &copy; <a href="https://www.esri.com/">Esri</a>, HERE, Garmin, &copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · Crime: <a href="https://data.police.uk/">police.uk</a> (OGL v3.0) · Boundaries: ONS',
-  }).addTo(map);
-  L.tileLayer(`${ESRI}World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}`, {
-    maxZoom: 19,
-    maxNativeZoom: 16,
-    pane: "labels",
-    className: "nw-labels",
-  }).addTo(map);
+  const BUILDING_HEIGHT = [
+    "interpolate", ["linear"], ["zoom"],
+    13.6, 0,
+    14.7, ["case",
+      [">", ["to-number", ["get", "render_height"], 0], 0],
+      ["to-number", ["get", "render_height"], 0],
+      8,
+    ],
+  ];
+  const BUILDING_BASE = [
+    "interpolate", ["linear"], ["zoom"],
+    13.6, 0,
+    14.7, ["to-number", ["get", "render_min_height"], 0],
+  ];
+  let flattenTimer = 0;
 
-  const areaRenderer = L.canvas({ pane: "areas", padding: 0.3 });
-  const layers = {
-    areas: L.layerGroup().addTo(map),
-    heat: null,
-    hotspots: L.layerGroup(),
-    rings: L.layerGroup().addTo(map),
-    routes: L.layerGroup().addTo(map),
-    boroughLabels: L.layerGroup(),
-    darkest: L.layerGroup().addTo(map),
-    giHot: L.layerGroup(),
-    giFocus: L.layerGroup().addTo(map),
-  };
+  function paintOf(id, props) {
+    if (!map.getLayer(id)) return;
+    for (const [key, value] of Object.entries(props)) {
+      try { map.setPaintProperty(id, key, value); } catch (err) { console.warn(id, key, err); }
+    }
+  }
 
-  const outlineStyle = { pane: "boroughs", interactive: false, color: "#ffffff", weight: 1, opacity: 0.22, fill: false };
-  const boroughLayer = L.geoJSON(OUTLINES, { style: () => outlineStyle }).addTo(map);
-  boroughLayer.eachLayer((layer) => {
-    const b = boroughs.find((x) => x.code === layer.feature.properties.code);
-    b.layer = layer;
+  function tintBasemap() {
+    paintOf("background", { "background-color": "#080D1A" });
+    paintOf("water", { "fill-color": "#071422" });
+    paintOf("waterway", { "line-color": "#0C2236" });
+    paintOf("landuse_residential", { "fill-color": "#0C1426" });
+    paintOf("landcover_wood", { "fill-color": "#0C181C" });
+    paintOf("landuse_park", { "fill-color": "#0E1C22" });
+    paintOf("landcover_ice_shelf", { "fill-color": "#080D1A" });
+    paintOf("landcover_glacier", { "fill-color": "#080D1A" });
+    paintOf("building", { "fill-color": "#141C30", "fill-outline-color": "#2A3C5C" });
+    paintOf("highway_path", { "line-color": "#1A2740" });
+    paintOf("highway_minor", { "line-color": "#243352" });
+    paintOf("highway_major_casing", { "line-color": "#152033" });
+    paintOf("highway_major_inner", { "line-color": "#31466A" });
+    paintOf("highway_major_subtle", { "line-color": "#2A3C5C" });
+    paintOf("highway_motorway_casing", { "line-color": "#1C2944" });
+    paintOf("highway_motorway_inner", { "line-color": "#3A4E72" });
+    paintOf("highway_motorway_subtle", { "line-color": "#2C4064" });
+    const layers = map.getStyle().layers || [];
+    for (const layer of layers) {
+      if (layer.type !== "symbol") continue;
+      if (!/^(place_|highway_name|water_name)/.test(layer.id)) continue;
+      paintOf(layer.id, {
+        "text-color": layer.id.startsWith("water") ? "#7F9BB3" : "#C5D0DC",
+        "text-halo-color": "rgba(5, 8, 16, 0.92)",
+        "text-halo-width": 1.2,
+      });
+    }
+  }
+
+  function applyNightLight() {
+    try {
+      map.setLight({
+        anchor: "viewport",
+        color: "#d7e9f8",
+        intensity: 0.46,
+        position: [1.15, 214, 42],
+      });
+    } catch (err) { console.warn(err); }
+    try {
+      map.setSky({
+        "sky-color": "#070B14",
+        "horizon-color": "#16304A",
+        "sky-horizon-blend": 0.5,
+        "horizon-fog-blend": 0.55,
+        "fog-color": "#080D1A",
+        "fog-ground-blend": 0.25,
+        "atmosphere-blend": 0.35,
+      });
+    } catch (err) { console.warn(err); }
+  }
+
+  function applyBuildings(on) {
+    const id = "nw-buildings";
+    if (!map.getLayer(id)) return;
+    const ms = reduceMotion ? 0 : 680;
+    try {
+      map.setPaintProperty(id, "fill-extrusion-height-transition", { duration: ms, delay: 0 });
+      map.setPaintProperty(id, "fill-extrusion-base-transition", { duration: ms, delay: 0 });
+      map.setPaintProperty(id, "fill-extrusion-opacity-transition", { duration: Math.round(ms * 0.8), delay: 0 });
+    } catch (_) { /* transitions are a courtesy; the heights still change */ }
+    clearTimeout(flattenTimer);
+    if (on) {
+      map.setLayoutProperty(id, "visibility", "visible");
+      map.setPaintProperty(id, "fill-extrusion-height", BUILDING_HEIGHT);
+      map.setPaintProperty(id, "fill-extrusion-base", BUILDING_BASE);
+      map.setPaintProperty(id, "fill-extrusion-opacity", 0.92);
+      if (map.getLayer("building")) map.setLayerZoomRange("building", 12, 14.2);
+    } else {
+      map.setPaintProperty(id, "fill-extrusion-height", 0);
+      map.setPaintProperty(id, "fill-extrusion-base", 0);
+      map.setPaintProperty(id, "fill-extrusion-opacity", 0);
+      if (map.getLayer("building")) map.setLayerZoomRange("building", 12, 24);
+      flattenTimer = setTimeout(() => {
+        if (!view3d && map.getLayer(id)) map.setLayoutProperty(id, "visibility", "none");
+      }, ms + 40);
+    }
+  }
+
+  function syncDimButton() {
+    if (!dimButton) return;
+    dimButton.textContent = view3d ? "3D" : "2D";
+    dimButton.dataset.dim = view3d ? "3d" : "2d";
+    dimButton.setAttribute("aria-pressed", String(view3d));
+    const label = view3d ? "3D view. Switch to a flat map" : "Flat map. Switch to 3D";
+    dimButton.title = label;
+    dimButton.setAttribute("aria-label", label);
+    el.dataset.view = view3d ? "3d" : "2d";
+  }
+
+  function setDimension(on, animate = true) {
+    view3d = on;
+    applyBuildings(on);
+    const bearing = on && Math.abs(map.getBearing()) < 1 ? BEARING_3D : map.getBearing();
+    const camera = {
+      pitch: on ? PITCH_3D : 0,
+      bearing,
+      duration: !animate || reduceMotion ? 0 : 720,
+      easing: (t) => 1 - (1 - t) ** 3,
+    };
+    if (!animate || reduceMotion) map.jumpTo(camera);
+    else map.easeTo(camera);
+    syncDimButton();
+  }
+
+  const zoomInBtn = document.createElement("button");
+  zoomInBtn.type = "button";
+  zoomInBtn.className = "nw-zoom-in";
+  zoomInBtn.textContent = "+";
+  zoomInBtn.setAttribute("aria-label", "Zoom in");
+  const zoomOutBtn = document.createElement("button");
+  zoomOutBtn.type = "button";
+  zoomOutBtn.className = "nw-zoom-out";
+  zoomOutBtn.textContent = "−";
+  zoomOutBtn.setAttribute("aria-label", "Zoom out");
+  const compassBtn = document.createElement("button");
+  compassBtn.type = "button";
+  compassBtn.className = "nw-compass";
+  compassBtn.innerHTML = `<span class="nw-compass-arrow">${NEEDLE}</span><span class="nw-compass-readout" hidden>0°</span>`;
+  const dimButton = document.createElement("button");
+  dimButton.type = "button";
+  dimButton.className = "nw-dim";
+  syncDimButton();
+
+  const bar = document.createElement("div");
+  bar.className = "nw-ctrl-bar";
+  bar.append(zoomInBtn, zoomOutBtn);
+  map.addControl({
+    onAdd() {
+      const box = document.createElement("div");
+      box.className = "maplibregl-ctrl nw-map-controls";
+      box.append(bar, compassBtn, dimButton);
+      return box;
+    },
+    onRemove() {},
+  }, "top-right");
+
+  zoomInBtn.addEventListener("click", () => map.zoomIn({ duration: reduceMotion ? 0 : 250 }));
+  zoomOutBtn.addEventListener("click", () => map.zoomOut({ duration: reduceMotion ? 0 : 250 }));
+  dimButton.addEventListener("click", () => setDimension(!view3d));
+
+  function syncCompass() {
+    const bearing = map.getBearing();
+    const deg = ((Math.round(bearing) % 360) + 360) % 360;
+    const arrow = compassBtn.querySelector(".nw-compass-arrow");
+    const readout = compassBtn.querySelector(".nw-compass-readout");
+    if (arrow) arrow.style.transform = `rotate(${bearing}deg)`;
+    const label = deg ? `Map turned ${deg}° from north. Click to face north` : "Map faces north";
+    compassBtn.title = label;
+    compassBtn.setAttribute("aria-label", label);
+    if (readout) {
+      readout.textContent = `${deg}°`;
+      readout.hidden = !deg;
+    }
+    zoomInBtn.disabled = map.getZoom() >= map.getMaxZoom() - 0.01;
+    zoomOutBtn.disabled = map.getZoom() <= map.getMinZoom() + 0.01;
+  }
+  map.on("rotate", syncCompass);
+  map.on("zoom", syncCompass);
+  syncCompass();
+
+  function faceNorth() {
+    const from = map.getBearing();
+    const delta = ((540 - from) % 360) - 180;
+    if (Math.abs(delta) < 0.01 || reduceMotion) {
+      map.jumpTo({ bearing: 0, pitch: map.getPitch() });
+      return;
+    }
+    map.easeTo({
+      bearing: 0,
+      pitch: map.getPitch(),
+      duration: 420,
+      easing: (t) => 1 - (1 - t) ** 3,
+    });
+  }
+  compassBtn.addEventListener("click", faceNorth);
+
+  const popup = new maplibregl.Popup({ className: "nw-popup", maxWidth: "300px", closeButton: true, focusAfterOpen: false });
+  const tip = new maplibregl.Popup({
+    className: "nw-tip area-tip",
+    closeButton: false,
+    closeOnClick: false,
+    maxWidth: "280px",
+    offset: 14,
+    anchor: "bottom",
+    focusAfterOpen: false,
   });
-  const londonBounds = boroughLayer.getBounds();
-  map.setMaxBounds(londonBounds.pad(0.25));
+
+  function showTip(lngLat, html) {
+    tip.setLngLat(lngLat).setHTML(html);
+    if (!tip.isOpen()) tip.addTo(map);
+  }
+  function hideTip() { if (tip.isOpen()) tip.remove(); }
+
+  function openPopup(lngLat, html) {
+    popup.setLngLat(lngLat).setHTML(html).addTo(map);
+    const btn = popup.getElement()?.querySelector("[data-zoom]");
+    if (!btn) return;
+    btn.addEventListener("click", () => {
+      const b = boroughs.find((x) => x.code === btn.dataset.zoom);
+      popup.remove();
+      if (!b) return;
+      const point = labelPoint(b);
+      const camera = {
+        center: [point[1], point[0]],
+        zoom: 14,
+        pitch: view3d ? Math.min(58, Math.max(50, map.getPitch() || PITCH_3D)) : 0,
+        bearing: map.getBearing(),
+      };
+      if (reduceMotion) map.jumpTo(camera);
+      else map.easeTo({ ...camera, duration: 700 });
+    });
+  }
+
+  function source(id) { return map.getSource(id); }
+  function setVis(id, on) {
+    if (!map.getLayer(id)) return;
+    map.setLayoutProperty(id, "visibility", on ? "visible" : "none");
+  }
+
+  function addSourcesAndLayers() {
+    const style = map.getStyle();
+    const sources = style.sources || {};
+    const vectorSource = sources.openmaptiles
+      ? "openmaptiles"
+      : (Object.entries(sources).find(([, spec]) => spec.type === "vector") || ["openmaptiles"])[0];
+    const firstSymbol = (style.layers || []).find((layer) => layer.type === "symbol");
+    map.addLayer({
+      id: "nw-buildings",
+      type: "fill-extrusion",
+      source: vectorSource,
+      "source-layer": "building",
+      minzoom: 13.5,
+      filter: ["all",
+        ["match", ["geometry-type"], ["Polygon", "MultiPolygon"], true, false],
+        ["!=", ["get", "hide_3d"], true],
+      ],
+      paint: {
+        "fill-extrusion-color": [
+          "interpolate", ["linear"], ["coalesce", ["to-number", ["get", "render_height"], 0], 8],
+          0, "#141C30",
+          12, "#1A2540",
+          28, "#243352",
+          55, "#2E4064",
+          100, "#3A4E74",
+        ],
+        "fill-extrusion-height": BUILDING_HEIGHT,
+        "fill-extrusion-base": BUILDING_BASE,
+        "fill-extrusion-opacity": 0.92,
+        "fill-extrusion-vertical-gradient": true,
+      },
+    }, firstSymbol && firstSymbol.id);
+
+    map.addSource("nw-boroughs", {
+      type: "geojson",
+      data: {
+        type: "FeatureCollection",
+        features: OUTLINES.features.map((f) => ({ ...f, id: f.properties.code })),
+      },
+    });
+    map.addLayer({
+      id: "nw-boroughs",
+      type: "line",
+      source: "nw-boroughs",
+      paint: {
+        "line-color": ["case", ["boolean", ["feature-state", "hover"], false], ACCENT, "#ffffff"],
+        "line-width": ["case", ["boolean", ["feature-state", "hover"], false], 2.2, 1],
+        "line-opacity": ["case", ["boolean", ["feature-state", "hover"], false], 0.9, 0.28],
+      },
+    });
+
+    map.addSource("nw-areas", { type: "geojson", data: emptyFC() });
+    map.addLayer({
+      id: "nw-areas",
+      type: "fill",
+      source: "nw-areas",
+      paint: {
+        "fill-color": ["get", "color"],
+        "fill-opacity": ["get", "alpha"],
+        "fill-outline-color": ["get", "color"],
+      },
+    });
+
+    map.addSource("nw-crimes", { type: "geojson", data: emptyFC() });
+    map.addLayer({
+      id: "nw-heat",
+      type: "heatmap",
+      source: "nw-crimes",
+      paint: {
+        "heatmap-weight": ["interpolate", ["linear"], ["get", "count"], 0, 0, 28, 1],
+        "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 13, 0.45, 16, 0.95],
+        "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 13, 14, 16, 26],
+        "heatmap-opacity": 0.72,
+        "heatmap-color": [
+          "interpolate", ["linear"], ["heatmap-density"],
+          0, "rgba(74,0,16,0)",
+          0.25, "#4A0010",
+          0.45, "#E8202A",
+          0.6, "#FF4D1A",
+          0.75, "#FF8A3D",
+          0.9, "#FFC07A",
+          1, "#FFD3A8",
+        ],
+      },
+    });
+    const dotRadius = [
+      "interpolate", ["linear"], ["zoom"],
+      10, ["+", 2.2, ["*", 0.45, ["ln", ["+", ["get", "count"], 1]]]],
+      16, ["+", 6.5, ["*", 1.7, ["ln", ["+", ["get", "count"], 1]]]],
+    ];
+    map.addLayer({
+      id: "nw-dots-glow",
+      type: "circle",
+      source: "nw-crimes",
+      paint: {
+        "circle-radius": [
+          "interpolate", ["linear"], ["zoom"],
+          10, ["*", 2.15, ["+", 2.2, ["*", 0.45, ["ln", ["+", ["get", "count"], 1]]]]],
+          16, ["*", 2.15, ["+", 6.5, ["*", 1.7, ["ln", ["+", ["get", "count"], 1]]]]],
+        ],
+        "circle-color": ["get", "color"],
+        "circle-opacity": 0.34,
+        "circle-blur": 0.85,
+        "circle-pitch-alignment": "viewport",
+      },
+    });
+    map.addLayer({
+      id: "nw-dots",
+      type: "circle",
+      source: "nw-crimes",
+      layout: { "circle-sort-key": ["-", 20, ["get", "type"]] },
+      paint: {
+        "circle-radius": dotRadius,
+        "circle-color": ["get", "color"],
+        "circle-opacity": ["interpolate", ["linear"], ["zoom"], 9, 0.72, 13, 0.94],
+        "circle-blur": 0.12,
+        "circle-pitch-alignment": "viewport",
+        "circle-stroke-width": 0.6,
+        "circle-stroke-color": "rgba(255, 244, 232, 0.8)",
+        "circle-stroke-opacity": 0.7,
+      },
+    });
+    map.addLayer({
+      id: "nw-dot-labels",
+      type: "symbol",
+      source: "nw-crimes",
+      minzoom: LABEL_ZOOM,
+      layout: {
+        "text-field": ["concat", ["get", "short"], " ×", ["to-string", ["get", "typeCount"]]],
+        "text-font": ["Noto Sans Regular"],
+        "text-size": 11,
+        "text-offset": [0.9, 0],
+        "text-anchor": "left",
+        "text-allow-overlap": false,
+        "symbol-sort-key": ["-", 20, ["get", "type"]],
+      },
+      paint: {
+        "text-color": ["get", "color"],
+        "text-halo-color": "rgba(3, 5, 10, 0.92)",
+        "text-halo-width": 1.3,
+      },
+    });
+
+    map.addSource("nw-borough-labels", {
+      type: "geojson",
+      data: {
+        type: "FeatureCollection",
+        features: boroughs.map((b) => {
+          const point = labelPoint(b);
+          return {
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [point[1], point[0]] },
+            properties: { name: b.name.replace(/ and /g, " & ") },
+          };
+        }),
+      },
+    });
+    map.addLayer({
+      id: "nw-borough-labels",
+      type: "symbol",
+      source: "nw-borough-labels",
+      minzoom: 10.75,
+      maxzoom: 12.5,
+      layout: {
+        "text-field": ["get", "name"],
+        "text-font": ["Noto Sans Regular"],
+        "text-size": 11,
+        "text-letter-spacing": 0.08,
+        "text-transform": "uppercase",
+        "text-allow-overlap": false,
+      },
+      paint: {
+        "text-color": "rgba(229, 235, 242, 0.82)",
+        "text-halo-color": "rgba(8, 13, 26, 0.92)",
+        "text-halo-width": 1.4,
+      },
+    });
+
+    map.addSource("nw-raw", { type: "geojson", data: emptyFC() });
+    map.addLayer({
+      id: "nw-raw",
+      type: "circle",
+      source: "nw-raw",
+      paint: {
+        "circle-radius": ["interpolate", ["linear"], ["zoom"], 14, 1.4, 17, 2.3],
+        "circle-color": DANGER,
+        "circle-opacity": 0.58,
+        "circle-pitch-alignment": "viewport",
+      },
+    });
+
+    map.addSource("nw-hotspots", { type: "geojson", data: emptyFC() });
+    map.addLayer({
+      id: "nw-hotspots",
+      type: "fill",
+      source: "nw-hotspots",
+      paint: {
+        "fill-color": DANGER,
+        "fill-opacity": ["get", "fill"],
+      },
+    });
+    map.addLayer({
+      id: "nw-hotspots-line",
+      type: "line",
+      source: "nw-hotspots",
+      paint: {
+        "line-color": DANGER,
+        "line-width": 1.5,
+        "line-opacity": 0.9,
+        "line-dasharray": [1.2, 1.1],
+      },
+    });
+
+    map.addSource("nw-gi", { type: "geojson", data: emptyFC() });
+    map.addLayer({
+      id: "nw-gi",
+      type: "fill",
+      source: "nw-gi",
+      paint: { "fill-color": DANGER, "fill-opacity": 0.32, "fill-outline-color": DANGER },
+    });
+    map.addSource("nw-gi-focus", { type: "geojson", data: emptyFC() });
+    map.addLayer({
+      id: "nw-gi-focus",
+      type: "fill",
+      source: "nw-gi-focus",
+      paint: { "fill-color": ACCENT, "fill-opacity": 0.12, "fill-outline-color": ACCENT },
+    });
+    map.addLayer({
+      id: "nw-gi-focus-line",
+      type: "line",
+      source: "nw-gi-focus",
+      paint: { "line-color": ACCENT, "line-width": 2.5, "line-opacity": 1 },
+    });
+
+    map.addSource("nw-darkest", { type: "geojson", data: emptyFC() });
+    map.addLayer({
+      id: "nw-darkest-halo",
+      type: "circle",
+      source: "nw-darkest",
+      paint: {
+        "circle-radius": 18,
+        "circle-color": "#FF1F4B",
+        "circle-opacity": 0.14,
+        "circle-stroke-color": "#FF1F4B",
+        "circle-stroke-width": 2,
+        "circle-stroke-opacity": 0.9,
+        "circle-pitch-alignment": "map",
+      },
+    });
+    map.addLayer({
+      id: "nw-darkest",
+      type: "circle",
+      source: "nw-darkest",
+      paint: {
+        "circle-radius": 6,
+        "circle-color": "#FF1F4B",
+        "circle-opacity": 0.9,
+        "circle-stroke-color": "#FF1F4B",
+        "circle-stroke-width": 2,
+        "circle-pitch-alignment": "viewport",
+      },
+    });
+
+    map.addSource("nw-rings", { type: "geojson", data: emptyFC() });
+    map.addLayer({
+      id: "nw-rings",
+      type: "circle",
+      source: "nw-rings",
+      paint: {
+        "circle-radius": ["+", 3, ["*", 1.4, ["sqrt", ["max", ["get", "count"], 1]]]],
+        "circle-color": "rgba(0,0,0,0)",
+        "circle-stroke-color": DANGER,
+        "circle-stroke-width": 1.5,
+        "circle-stroke-opacity": 0.95,
+        "circle-pitch-alignment": "viewport",
+      },
+    });
+
+    map.addSource("nw-routes", { type: "geojson", data: emptyFC() });
+    map.addLayer({
+      id: "nw-route-hit",
+      type: "line",
+      source: "nw-routes",
+      filter: ["==", ["get", "kind"], "other"],
+      paint: { "line-color": "#4F6A8F", "line-width": 16, "line-opacity": 0.01 },
+    });
+    map.addLayer({
+      id: "nw-route-other",
+      type: "line",
+      source: "nw-routes",
+      filter: ["==", ["get", "kind"], "other"],
+      paint: { "line-color": "#4F6A8F", "line-width": 5, "line-opacity": 0.88 },
+      layout: { "line-cap": "round", "line-join": "round" },
+    });
+    map.addLayer({
+      id: "nw-route-glow",
+      type: "line",
+      source: "nw-routes",
+      filter: ["==", ["get", "kind"], "chosen"],
+      paint: {
+        "line-color": ACCENT,
+        "line-width": 16,
+        "line-opacity": 0.38,
+        "line-blur": 2.4,
+      },
+      layout: { "line-cap": "round", "line-join": "round" },
+    });
+    map.addLayer({
+      id: "nw-route-line",
+      type: "line",
+      source: "nw-routes",
+      filter: ["==", ["get", "kind"], "chosen"],
+      paint: { "line-color": ACCENT, "line-width": 5.5, "line-opacity": 1 },
+      layout: { "line-cap": "round", "line-join": "round" },
+    });
+    map.addLayer({
+      id: "nw-route-core",
+      type: "line",
+      source: "nw-routes",
+      filter: ["==", ["get", "kind"], "chosen"],
+      paint: { "line-color": "#E6F7FF", "line-width": 1.6, "line-opacity": 0.95 },
+      layout: { "line-cap": "round", "line-join": "round" },
+    });
+
+    setVis("nw-heat", false);
+    setVis("nw-raw", false);
+    setVis("nw-hotspots", false);
+    setVis("nw-hotspots-line", false);
+    setVis("nw-gi", false);
+    applyBuildings(true);
+  }
 
   function labelPoint(b) {
     let best = null;
@@ -281,16 +821,7 @@
     }
     return best;
   }
-  boroughs.forEach((b) => {
-    L.marker(labelPoint(b), {
-      pane: "boroughLabels",
-      interactive: false,
-      keyboard: false,
-      icon: L.divIcon({ className: "borough-label", html: `<span>${b.name.replace(/ and /g, " & ")}</span>`, iconSize: [0, 0] }),
-    }).addTo(layers.boroughLabels);
-  });
 
-  /* Aggregation by enabled category */
   function aggregate() {
     const points = [];
     for (const loc of locations) {
@@ -308,9 +839,8 @@
         const t = typeIndex[cat];
         if (t < type) { type = t; typeCount = n; } else if (t === type) typeCount += n;
       }
-      if (count) points.push({ lat: loc.lat, lng: loc.lng, x: loc.x, y: loc.y, px: loc.px, py: loc.py, street: loc.street, count, weight, cats, type, typeCount });
+      if (count) points.push({ lat: loc.lat, lng: loc.lng, x: loc.x, y: loc.y, street: loc.street, count, weight, cats, type, typeCount });
     }
-    // Least serious first, so the most serious dots are painted on top.
     points.sort((a, b) => b.type - a.type);
     state.points = points;
   }
@@ -327,7 +857,29 @@
       .join("");
   }
 
-  /* Crime areas: hexagon grid across London */
+  function syncCrimeSource() {
+    const fc = {
+      type: "FeatureCollection",
+      features: state.points.map((p) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [p.lng, p.lat] },
+        properties: {
+          count: p.count,
+          weight: p.weight,
+          type: p.type,
+          typeCount: p.typeCount,
+          street: p.street,
+          short: CRIME_TYPES[p.type].short,
+          label: CRIME_TYPES[p.type].label,
+          color: CRIME_TYPES[p.type].color,
+          cats: JSON.stringify(p.cats),
+        },
+      })),
+    };
+    source("nw-crimes").setData(fc);
+    map.__nwCrimeCount = fc.features.length;
+  }
+
   const SQRT3 = Math.sqrt(3);
   const hexSizeForZoom = (z) => (z < 10.5 ? 1100 : z < 11.5 ? 750 : z < 12.5 ? 480 : 320);
   function hexAt(x, y, size) {
@@ -344,21 +896,25 @@
     else if (dr > ds) rr = -rq - rs;
     return [rq, rr];
   }
-  function hexCorners(q, r, size) {
+  function hexRing(q, r, size) {
     const cx = size * SQRT3 * (q + r / 2);
     const cy = size * 1.5 * r;
     const out = [];
-    for (let i = 0; i < 6; i++) {
-      const a = (Math.PI / 180) * (60 * i - 30);
-      out.push(unproject(cx + size * Math.cos(a), cy + size * Math.sin(a)));
+    for (let i = 0; i <= 6; i++) {
+      const a = (Math.PI / 180) * (60 * (i % 6) - 30);
+      const ll = unproject(cx + size * Math.cos(a), cy + size * Math.sin(a));
+      out.push([ll.lng, ll.lat]);
     }
     return out;
   }
 
   function drawAreas() {
-    layers.areas.clearLayers();
-    state.hexes = null;
-    if (!checked("layer-areas") || map.getZoom() > AREA_MAX_ZOOM) return;
+    if (!ready) return;
+    if (!checked("layer-areas") || map.getZoom() > AREA_MAX_ZOOM) {
+      source("nw-areas").setData(emptyFC());
+      state.hexes = null;
+      return;
+    }
     const size = hexSizeForZoom(map.getZoom());
     const bins = new Map();
     for (const p of state.points) {
@@ -371,369 +927,68 @@
     }
     const counts = [...bins.values()].map((b) => b.count).sort((a, b) => a - b);
     const breaks = [0.3, 0.5, 0.65, 0.77, 0.86, 0.93, 0.98].map((q) => counts[Math.floor(q * (counts.length - 1))] || 0);
+    const features = [];
     for (const bin of bins.values()) {
       const cls = breaks.filter((v) => bin.count > v).length;
-      L.polygon(hexCorners(bin.q, bin.r, size * 0.97), {
-        renderer: areaRenderer,
-        interactive: false,
-        color: HEX_COLORS[cls],
-        weight: 0.6,
-        opacity: 0.6,
-        fillColor: HEX_COLORS[cls],
-        fillOpacity: HEX_ALPHA[cls],
-      }).addTo(layers.areas);
+      features.push({
+        type: "Feature",
+        geometry: { type: "Polygon", coordinates: [hexRing(bin.q, bin.r, size * 0.97)] },
+        properties: { color: HEX_COLORS[cls], alpha: HEX_ALPHA[cls] },
+      });
     }
+    source("nw-areas").setData({ type: "FeatureCollection", features });
     state.hexes = { size, bins, areaKm2: ((3 * SQRT3) / 2) * size * size / 1e6 };
   }
 
-  /* Screen-sized canvases (dots, heat) */
-  // Layer points reach the screen through the bearing; reading the mapping off the map keeps it exact with or without rotation.
-  function screenFrame(m) {
-    const a = m.layerPointToContainerPoint([0, 0]);
-    const b = m.layerPointToContainerPoint([1e4, 0]);
-    const cos = (b.x - a.x) / 1e4;
-    const sin = (b.y - a.y) / 1e4;
-    const angle = Math.atan2(sin, cos);
-    return { a, cos, sin, angle: Math.abs(angle) < 1e-9 ? 0 : angle };
-  }
-  // The canvas lives in a pane that turns with the map, so it is turned back to line up with the container.
-  function placeUpright(m, canvas) {
-    const tl = m.containerPointToLayerPoint([0, 0]);
-    L.DomUtil.setTransform(canvas, tl, 1, -screenFrame(m).angle, tl);
-  }
-  // Zooming from centre c0 to e.center scales screen points by s about the container: P' = s·P + C(1 − s) + s·R(w(c0) − w(e.center)).
-  function zoomUpright(m, canvas, e) {
-    const z = m.getZoom();
-    const s = m.getZoomScale(e.zoom, z);
-    const { cos, sin, angle } = screenFrame(m);
-    const d = m.project(m.getCenter(), z).subtract(m.project(e.center, z));
-    const half = m.getSize().divideBy(2);
-    const t = m.containerPointToLayerPoint([
-      half.x * (1 - s) + s * (d.x * cos - d.y * sin),
-      half.y * (1 - s) + s * (d.x * sin + d.y * cos),
-    ]);
-    L.DomUtil.setTransform(canvas, t, s, -angle, t);
-  }
-  // Until a turn is redrawn the canvas rotates with its pane, so it stays on the streets; only text leans for a frame.
-  const Upright = {
-    _onRotate() {
-      if (this._turnFrame) return;
-      this._turnFrame = requestAnimationFrame(() => {
-        this._turnFrame = 0;
-        if (this._map && !this._zooming) this._reset();
-      });
-    },
-    _animateZoom(e) {
-      if (this._turnFrame) {
-        cancelAnimationFrame(this._turnFrame);
-        this._turnFrame = 0;
-        this._reset();
-      }
-      this._zooming = true;
-      zoomUpright(this._map, this._canvas, e);
-    },
-  };
-
-  // leaflet.heat draws in container space but assumes an unrotated pane.
-  if (L.HeatLayer) {
-    L.HeatLayer.include(Upright);
-    L.HeatLayer.include({
-      getEvents() {
-        return { rotate: this._onRotate };
-      },
-      _reset() {
-        const m = this._map;
-        const size = m.getSize();
-        this._zooming = false;
-        this._canvas.style.transformOrigin = "0 0";
-        placeUpright(m, this._canvas);
-        if (this._heat._width !== size.x) this._canvas.width = this._heat._width = size.x;
-        if (this._heat._height !== size.y) this._canvas.height = this._heat._height = size.y;
-        this._redraw();
-      },
-    });
-  }
-
-  /* Street-level layers */
-  function drawHeat() {
-    if (layers.heat) map.removeLayer(layers.heat);
-    layers.heat = L.heatLayer(state.points.map((p) => [p.lat, p.lng, p.count]), {
-      radius: 18,
-      blur: 22,
-      maxZoom: 15,
-      max: 34,
-      minOpacity: 0.04,
-      gradient: { 0.0: "rgba(74,0,16,0)", 0.25: "#4A0010", 0.45: "#E8202A", 0.6: "#FF4D1A", 0.75: "#FF8A3D", 0.9: "#FFC07A", 1.0: "#FFD3A8" },
-    });
-  }
-
-  /* Crime dots: one glowing dot per snapped location, in the colour of its most serious crime */
-  function glowSprite(color) {
-    const size = 64;
-    const c = document.createElement("canvas");
-    c.width = size;
-    c.height = size;
-    const g = c.getContext("2d");
-    const grad = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-    grad.addColorStop(0, "#FFF4E8");
-    grad.addColorStop(0.14, color);
-    grad.addColorStop(0.34, color + "80");
-    grad.addColorStop(1, color + "00");
-    g.fillStyle = grad;
-    g.fillRect(0, 0, size, size);
-    return c;
-  }
-  const sprites = CRIME_TYPES.map((t) => glowSprite(t.color));
-  const dotSize = (z) => (z < 10.5 ? 2.6 : z < 11.5 ? 3.2 : z < 12.5 ? 4.2 : z < 13.5 ? 5.6 : z < 14.5 ? 7.5 : z < 15.5 ? 9.5 : 11.5);
-  const HIT_CELL = 24;
-  let dotHits = null;
-
-  function paintDots(g, size) {
-    const z = map.getZoom();
-    const scale = map.getZoomScale(z, 0);
-    const o = map.getPixelOrigin();
-    // World pixels at zoom 0 to container pixels: scale, subtract the pixel origin, turn by the bearing, shift.
-    const { a, cos, sin } = screenFrame(map);
-    const xx = scale * cos;
-    const xy = -scale * sin;
-    const yx = scale * sin;
-    const yy = scale * cos;
-    const tx = a.x - o.x * cos + o.y * sin;
-    const ty = a.y - o.x * sin - o.y * cos;
-    const base = dotSize(z);
-    const grow = z >= 13 ? 0.32 : 0.12;
-    const hits = z > BOROUGH_CLICK_MAX_ZOOM ? new Map() : null;
-    const visible = [];
-
-    g.globalCompositeOperation = z < 14 ? "lighter" : "source-over";
-    g.globalAlpha = z < 11.5 ? 0.7 : 0.92;
-    for (const p of state.points) {
-      const x = p.px * xx + p.py * xy + tx;
-      const y = p.px * yx + p.py * yy + ty;
-      if (x < -24 || y < -24 || x > size.x + 24 || y > size.y + 24) continue;
-      const r = base * (1 + grow * Math.log2(p.count));
-      g.drawImage(sprites[p.type], x - r, y - r, r * 2, r * 2);
-      if (!hits) continue;
-      const v = { x, y, r, p };
-      visible.push(v);
-      const key = Math.floor(x / HIT_CELL) + ":" + Math.floor(y / HIT_CELL);
-      if (!hits.has(key)) hits.set(key, []);
-      hits.get(key).push(v);
-    }
-    dotHits = hits;
-    if (z >= LABEL_ZOOM) paintLabels(g, visible);
-  }
-
-  // One label per spot, most serious first; labels that would overlap one already placed are skipped.
-  function paintLabels(g, visible) {
-    const CELL = 48;
-    const taken = new Map();
-    const overlaps = (b) => {
-      for (let cx = Math.floor(b.x / CELL); cx <= Math.floor((b.x + b.w) / CELL); cx++) {
-        for (let cy = Math.floor(b.y / CELL); cy <= Math.floor((b.y + b.h) / CELL); cy++) {
-          for (const o of taken.get(cx + ":" + cy) || []) {
-            if (b.x < o.x + o.w && o.x < b.x + b.w && b.y < o.y + o.h && o.y < b.y + b.h) return true;
-          }
-        }
-      }
-      return false;
-    };
-    const claim = (b) => {
-      for (let cx = Math.floor(b.x / CELL); cx <= Math.floor((b.x + b.w) / CELL); cx++) {
-        for (let cy = Math.floor(b.y / CELL); cy <= Math.floor((b.y + b.h) / CELL); cy++) {
-          const key = cx + ":" + cy;
-          if (!taken.has(key)) taken.set(key, []);
-          taken.get(key).push(b);
-        }
-      }
-    };
-    g.globalCompositeOperation = "source-over";
-    g.globalAlpha = 1;
-    g.font = "500 10.5px 'JetBrains Mono', ui-monospace, monospace";
-    g.textBaseline = "middle";
-    g.lineJoin = "round";
-    g.lineWidth = 3;
-    g.strokeStyle = "rgba(3, 5, 10, 0.92)";
-    visible
-      .slice()
-      .sort((a, b) => a.p.type - b.p.type || b.p.typeCount - a.p.typeCount)
-      .forEach(({ x, y, r, p }) => {
-        const text = `${CRIME_TYPES[p.type].short} ×${p.typeCount}`;
-        const box = { x: x + r * 0.4 + 3, y: y - 8, w: g.measureText(text).width + 4, h: 16 };
-        if (overlaps(box)) return;
-        claim(box);
-        g.strokeText(text, box.x, y);
-        g.fillStyle = CRIME_TYPES[p.type].color;
-        g.fillText(text, box.x, y);
-      });
-  }
-
-  function dotAt(point) {
-    if (!dotHits) return null;
-    const cx = Math.floor(point.x / HIT_CELL);
-    const cy = Math.floor(point.y / HIT_CELL);
-    let best = null;
-    let bestD = Infinity;
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        for (const v of dotHits.get(cx + dx + ":" + (cy + dy)) || []) {
-          const d = Math.hypot(v.x - point.x, v.y - point.y);
-          if (d <= Math.max(6, v.r * 0.5) && d < bestD) { best = v.p; bestD = d; }
-        }
-      }
-    }
-    return best;
-  }
-
-  function dotTip(p) {
-    const t = CRIME_TYPES[p.type];
-    const rest = p.count - p.typeCount;
-    return `<span class="dot-type" style="--c:${t.color}">${t.label} ×${p.typeCount}</span>
-      <strong>${p.street}</strong>${rest ? `<br>${fmt(p.count)} crimes recorded here<ul style="margin:4px 0 0;padding-left:16px">${breakdown(p.cats, 4)}</ul>` : ""}`;
-  }
-
-  const DotLayer = L.Layer.extend({
-    includes: Upright,
-    onAdd(m) {
-      const animated = m.options.zoomAnimation && L.Browser.any3d;
-      this._canvas = L.DomUtil.create("canvas", `nw-dots ${animated ? "leaflet-zoom-animated" : "leaflet-zoom-hide"}`);
-      this._canvas.style.transformOrigin = "0 0";
-      m.getPane("dots").appendChild(this._canvas);
-      m.on("moveend resize", this._reset, this);
-      m.on("rotate", this._onRotate, this);
-      if (animated) m.on("zoomanim", this._animateZoom, this);
-      this._reset();
-    },
-    onRemove(m) {
-      cancelAnimationFrame(this._turnFrame);
-      this._turnFrame = 0;
-      this._canvas.remove();
-      m.off("moveend resize", this._reset, this);
-      m.off("rotate", this._onRotate, this);
-      m.off("zoomanim", this._animateZoom, this);
-      dotHits = null;
-    },
-    redraw() {
-      if (this._map) this._reset();
-    },
-    _reset() {
-      const m = this._map;
-      const size = m.getSize();
-      const dpr = window.devicePixelRatio || 1;
-      const c = this._canvas;
-      this._zooming = false;
-      placeUpright(m, c);
-      c.width = Math.round(size.x * dpr);
-      c.height = Math.round(size.y * dpr);
-      c.style.width = `${size.x}px`;
-      c.style.height = `${size.y}px`;
-      const g = c.getContext("2d");
-      g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      paintDots(g, size);
-    },
-  });
-  const dotLayer = new DotLayer();
-
   let rawCrimes = [];
-  let rawCrimeLayer = null;
+  let rawReady = false;
   let rawCrimeLoadStarted = false;
-
-  const RawCrimeLayer = L.Layer.extend({
-    includes: Upright,
-    onAdd(m) {
-      this._canvas = L.DomUtil.create("canvas", "nw-raw-crimes leaflet-zoom-animated");
-      this._canvas.style.transformOrigin = "0 0";
-      m.getPane("rawCrimes").appendChild(this._canvas);
-      m.on("moveend resize", this._reset, this);
-      m.on("rotate", this._onRotate, this);
-      m.on("zoomanim", this._animateZoom, this);
-      this._reset();
-    },
-    onRemove(m) {
-      cancelAnimationFrame(this._turnFrame);
-      this._canvas.remove();
-      m.off("moveend resize", this._reset, this);
-      m.off("rotate", this._onRotate, this);
-      m.off("zoomanim", this._animateZoom, this);
-    },
-    _reset() {
-      const m = this._map;
-      const size = m.getSize();
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const canvas = this._canvas;
-      this._zooming = false;
-      placeUpright(m, canvas);
-      canvas.width = Math.round(size.x * dpr);
-      canvas.height = Math.round(size.y * dpr);
-      canvas.style.width = `${size.x}px`;
-      canvas.style.height = `${size.y}px`;
-      const g = canvas.getContext("2d");
-      g.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (m.getZoom() <= AREA_MAX_ZOOM) return;
-
-      const zoom = m.getZoom();
-      const scale = m.getZoomScale(zoom, 0);
-      const pixelOrigin = m.getPixelOrigin();
-      const { a, cos, sin } = screenFrame(m);
-      const xx = scale * cos;
-      const xy = -scale * sin;
-      const yx = scale * sin;
-      const yy = scale * cos;
-      const tx = a.x - pixelOrigin.x * cos + pixelOrigin.y * sin;
-      const ty = a.y - pixelOrigin.x * sin - pixelOrigin.y * cos;
-      const radius = zoom >= 16 ? 2.1 : 1.4;
-      g.fillStyle = DANGER;
-      g.globalAlpha = 0.58;
-      for (const crime of rawCrimes) {
-        const x = crime.px * xx + crime.py * xy + tx;
-        const y = crime.px * yx + crime.py * yy + ty;
-        if (x < -4 || y < -4 || x > size.x + 4 || y > size.y + 4) continue;
-        g.beginPath();
-        g.arc(x, y, radius, 0, Math.PI * 2);
-        g.fill();
-      }
-    },
-  });
-
   async function loadRawCrimes() {
     if (rawCrimeLoadStarted) return;
     rawCrimeLoadStarted = true;
-    try {
-      const response = await fetch("data/london.json");
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const data = await response.json();
-      rawCrimes = data.crimes.map((crime) => {
-        const point = L.CRS.EPSG3857.latLngToPoint(L.latLng(crime.lat, crime.lng), 0);
-        return { ...crime, px: point.x, py: point.y };
-      });
-      rawCrimeLayer = new RawCrimeLayer();
-      if (map.getZoom() > AREA_MAX_ZOOM) rawCrimeLayer.addTo(map);
-    } catch {
-      rawCrimeLoadStarted = false;
-    }
-  }
-
-  function setLayer(layer, on) {
-    if (!layer) return;
-    if (on && !map.hasLayer(layer)) layer.addTo(map);
-    if (!on && map.hasLayer(layer)) map.removeLayer(layer);
+    const run = async () => {
+      try {
+        const response = await fetch("data/london.json");
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        rawCrimes = data.crimes || [];
+        rawReady = true;
+        if (!ready) return;
+        source("nw-raw").setData({
+          type: "FeatureCollection",
+          features: rawCrimes.map((crime) => ({
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [crime.lng, crime.lat] },
+            properties: {},
+          })),
+        });
+        syncZoomLayers();
+      } catch {
+        rawCrimeLoadStarted = false;
+      }
+    };
+    if (typeof requestIdleCallback === "function") requestIdleCallback(() => { run(); }, { timeout: 1800 });
+    else setTimeout(run, 400);
   }
 
   function syncZoomLayers() {
+    if (!ready) return;
     const z = map.getZoom();
     const detail = z > AREA_MAX_ZOOM;
+    const dots = checked("layer-dots");
     drawAreas();
-    setLayer(layers.heat, detail && checked("layer-heat"));
-    setLayer(dotLayer, checked("layer-dots"));
+    setVis("nw-heat", detail && checked("layer-heat"));
+    setVis("nw-dots", dots);
+    setVis("nw-dots-glow", dots);
+    setVis("nw-dot-labels", dots);
     if (detail) loadRawCrimes();
-    setLayer(rawCrimeLayer, detail && checked("layer-dots"));
-    if (!checked("layer-dots")) hoverTip.remove();
-    setLayer(boroughLayer, checked("layer-boroughs"));
-    setLayer(layers.boroughLabels, checked("layer-boroughs") && z >= 10.75 && z <= 12.5);
+    setVis("nw-raw", detail && dots && rawReady);
+    setVis("nw-boroughs", checked("layer-boroughs"));
+    setVis("nw-borough-labels", checked("layer-boroughs"));
+    if (!dots) hideTip();
     updateHint();
   }
 
-  /* DBSCAN on unique snapped locations, weighted by incident count */
   function dbscan(points, eps, minWeight) {
     const grid = new Map();
     points.forEach((p, i) => {
@@ -758,7 +1013,6 @@
       return out;
     };
     const weightOf = (idx) => idx.reduce((s, j) => s + points[j].count, 0);
-
     const labels = new Int32Array(points.length).fill(-2);
     let cluster = 0;
     for (let i = 0; i < points.length; i++) {
@@ -799,9 +1053,26 @@
     return lower.slice(0, -1).concat(upper.slice(0, -1));
   }
 
+  function circlePoly(lng, lat, radiusM) {
+    const [x, y] = project(lat, lng);
+    const out = [];
+    for (let i = 0; i <= 28; i++) {
+      const a = (i / 28) * Math.PI * 2;
+      const ll = unproject(x + Math.cos(a) * radiusM, y + Math.sin(a) * radiusM);
+      out.push([ll.lng, ll.lat]);
+    }
+    return out;
+  }
+
   function drawHotspots() {
-    layers.hotspots.clearLayers();
-    if (!checked("layer-hotspots")) return;
+    if (!ready) return;
+    const on = checked("layer-hotspots");
+    setVis("nw-hotspots", on);
+    setVis("nw-hotspots-line", on);
+    if (!on) {
+      source("nw-hotspots").setData(emptyFC());
+      return;
+    }
     const clusters = dbscan(state.points, state.eps, state.minw)
       .map((members) => {
         const count = members.reduce((s, m) => s + m.count, 0);
@@ -812,38 +1083,32 @@
         return { members, count, cats, cx, cy };
       })
       .sort((a, b) => b.count - a.count);
-
     const maxCount = clusters.length ? clusters[0].count : 1;
-    clusters.forEach((c, i) => {
+    const features = clusters.map((c, i) => {
       const intensity = c.count / maxCount;
-      const style = {
-        pane: "hotspots",
-        color: DANGER,
-        weight: 1.5,
-        opacity: 0.9,
-        dashArray: "5 5",
-        fillColor: DANGER,
-        fillOpacity: 0.05 + 0.2 * intensity,
-        className: "hotspot-shape",
-      };
       const hull = convexHull(c.members);
-      let shape;
+      let ring;
       if (hull.length >= 3) {
-        const padded = hull.map(([x, y]) => {
+        ring = hull.map(([x, y]) => {
           const dx = x - c.cx;
           const dy = y - c.cy;
           const d = Math.hypot(dx, dy) || 1;
-          return unproject(x + (dx / d) * 18, y + (dy / d) * 18);
+          const ll = unproject(x + (dx / d) * 18, y + (dy / d) * 18);
+          return [ll.lng, ll.lat];
         });
-        shape = L.polygon(padded, style);
+        ring.push(ring[0]);
       } else {
-        shape = L.circle(unproject(c.cx, c.cy), { ...style, radius: 30 });
+        const centre = unproject(c.cx, c.cy);
+        ring = circlePoly(centre.lng, centre.lat, 30);
       }
-      shape
-        .bindTooltip(`<strong>Hotspot ${i + 1}</strong> · ${fmt(c.count)} incidents<ul style="margin:4px 0 0;padding-left:16px">${breakdown(c.cats, 3)}</ul>`, { sticky: true })
-        .addTo(layers.hotspots);
+      const html = `<strong>Hotspot ${i + 1}</strong> · ${fmt(c.count)} incidents<ul style="margin:4px 0 0;padding-left:16px">${breakdown(c.cats, 3)}</ul>`;
+      return {
+        type: "Feature",
+        geometry: { type: "Polygon", coordinates: [ring] },
+        properties: { fill: 0.05 + 0.2 * intensity, html },
+      };
     });
-
+    source("nw-hotspots").setData({ type: "FeatureCollection", features });
     const clustered = clusters.reduce((s, c) => s + c.count, 0);
     const total = state.points.reduce((s, p) => s + p.count, 0);
     document.getElementById("hotspot-summary").textContent = clusters.length
@@ -851,7 +1116,6 @@
       : "No hotspots at these settings. Try a larger radius or fewer minimum incidents.";
   }
 
-  /* London overview: borough ranking */
   function renderRanking() {
     const ranked = boroughs.map((b) => ({ b, total: boroughTotal(b) })).sort((a, b) => b.total - a.total);
     const max = ranked[0]?.total || 1;
@@ -901,51 +1165,71 @@
 
   function focusBorough(b) {
     if (!b) return;
-    fitTo(b.layer.getBounds(), { gap: 30 });
-    map.once("moveend", () => {
-      L.popup({ className: "nw-popup", maxWidth: 300 }).setLatLng(L.latLng(labelPoint(b))).setContent(boroughCard(b)).openOn(map);
-    });
+    fitTo([[b.bbox[0], b.bbox[1]], [b.bbox[2], b.bbox[3]]], { gap: 30 });
+    const point = labelPoint(b);
+    map.once("moveend", () => openPopup([point[1], point[0]], boroughCard(b)));
   }
 
-  map.on("popupopen", (e) => {
-    const btn = e.popup.getElement().querySelector("[data-zoom]");
-    if (!btn) return;
-    btn.addEventListener("click", () => {
-      const b = boroughs.find((x) => x.code === btn.dataset.zoom);
-      map.closePopup();
-      map.setView(L.latLng(labelPoint(b)), 14);
-    });
-  });
-
-  /* Hover read-out for the overview */
-  const hoverTip = L.tooltip({ className: "area-tip", direction: "top", offset: [0, -10] });
-  let hovered = null;
   function highlightBorough(b) {
-    if (hovered === b) return;
-    if (hovered) hovered.layer.setStyle(outlineStyle);
-    hovered = b;
-    if (b && checked("layer-boroughs")) b.layer.setStyle({ color: ACCENT, weight: 2, opacity: 0.9 });
+    if (!ready) return;
+    if (hoveredBorough === b) return;
+    if (hoveredBorough) map.setFeatureState({ source: "nw-boroughs", id: hoveredBorough.code }, { hover: false });
+    hoveredBorough = b;
+    if (b && checked("layer-boroughs")) map.setFeatureState({ source: "nw-boroughs", id: b.code }, { hover: true });
   }
+
+  function dotTip(props) {
+    let cats = {};
+    try { cats = JSON.parse(props.cats || "{}"); } catch (_) { cats = {}; }
+    const rest = Number(props.count) - Number(props.typeCount);
+    return `<span class="dot-type" style="--c:${props.color}">${props.label} ×${props.typeCount}</span>
+      <strong>${props.street}</strong>${rest ? `<br>${fmt(Number(props.count))} crimes recorded here<ul style="margin:4px 0 0;padding-left:16px">${breakdown(cats, 4)}</ul>` : ""}`;
+  }
+
   let lastMove = 0;
   map.on("mousemove", (e) => {
+    if (!ready) return;
     const now = performance.now();
     if (now - lastMove < 40) return;
     lastMove = now;
-    if (map.getZoom() > BOROUGH_CLICK_MAX_ZOOM) {
+    const routeLayers = ["nw-route-other", "nw-route-hit"].filter((id) => map.getLayer(id));
+    const routeHit = routeLayers.length ? map.queryRenderedFeatures(e.point, { layers: routeLayers }) : [];
+    if (routeHit.length) {
       highlightBorough(null);
-      const overMarker = e.originalEvent.target.classList?.contains("leaflet-interactive");
-      const p = !overMarker && checked("layer-dots") ? dotAt(e.containerPoint) : null;
-      if (!p) { hoverTip.remove(); return; }
-      hoverTip.setLatLng([p.lat, p.lng]).setContent(dotTip(p));
-      if (!map.hasLayer(hoverTip)) hoverTip.addTo(map);
+      showTip(e.lngLat, routeHit[0].properties.label || "Walking route");
+      map.getCanvas().style.cursor = "pointer";
       return;
     }
-    const b = boroughAt(e.latlng);
+    const ringHit = map.getLayer("nw-rings") ? map.queryRenderedFeatures(e.point, { layers: ["nw-rings"] }) : [];
+    if (ringHit.length && ringHit[0].properties.html) {
+      showTip(e.lngLat, ringHit[0].properties.html);
+      map.getCanvas().style.cursor = "pointer";
+      return;
+    }
+    const hotHit = map.getLayer("nw-hotspots") && checked("layer-hotspots")
+      ? map.queryRenderedFeatures(e.point, { layers: ["nw-hotspots"] })
+      : [];
+    if (hotHit.length && hotHit[0].properties.html) {
+      showTip(e.lngLat, hotHit[0].properties.html);
+      map.getCanvas().style.cursor = "pointer";
+      return;
+    }
+    map.getCanvas().style.cursor = "";
+    if (map.getZoom() > BOROUGH_CLICK_MAX_ZOOM) {
+      highlightBorough(null);
+      const dotHit = checked("layer-dots") && map.getLayer("nw-dots")
+        ? map.queryRenderedFeatures(e.point, { layers: ["nw-dots"] })
+        : [];
+      if (!dotHit.length) { hideTip(); return; }
+      showTip(e.lngLat, dotTip(dotHit[0].properties));
+      return;
+    }
+    const b = boroughAt(e.lngLat);
     highlightBorough(b);
-    if (!b) { hoverTip.remove(); return; }
+    if (!b) { hideTip(); return; }
     let html = `<strong>${b.name}</strong> · ${fmt(boroughTotal(b))} crimes`;
     if (state.hexes) {
-      const [x, y] = project(e.latlng.lat, e.latlng.lng);
+      const [x, y] = project(e.lngLat.lat, e.lngLat.lng);
       const [q, r] = hexAt(x, y, state.hexes.size);
       const bin = state.hexes.bins.get(q + "," + r);
       const area = state.hexes.areaKm2.toFixed(state.hexes.areaKm2 < 1 ? 2 : 1);
@@ -953,98 +1237,61 @@
         ? `<br>${fmt(bin.count)} in this ${area} km² area, mostly ${catLabel(Object.entries(bin.cats).sort((a, c) => c[1] - a[1])[0][0]).toLowerCase()}`
         : `<br>No recorded crime in this ${area} km² area`;
     }
-    hoverTip.setLatLng(e.latlng).setContent(html);
-    if (!map.hasLayer(hoverTip)) hoverTip.addTo(map);
+    showTip(e.lngLat, html);
   });
-  el.addEventListener("mouseleave", () => { hoverTip.remove(); highlightBorough(null); });
+  el.addEventListener("mouseleave", () => { hideTip(); highlightBorough(null); });
 
-  /* Rotation: shift+drag or right-drag turns the map about its centre; the compass turns it back to north */
-  const turn = { target: 0, current: 0, frame: 0, spin: 0 };
   const twist = { id: null, last: 0, start: 0, sum: 0, moved: false, swallow: false };
-  // Bearings here are unwrapped, so easing across north takes the short way instead of spinning round.
-  function easeBearing() {
-    turn.current += (turn.target - turn.current) * 0.3;
-    if (Math.abs(turn.target - turn.current) < 0.05) turn.current = turn.target;
-    map.setBearing(turn.current);
-    turn.frame = turn.current === turn.target ? 0 : requestAnimationFrame(easeBearing);
-  }
-  function stopTurning() {
-    cancelAnimationFrame(turn.frame);
-    cancelAnimationFrame(turn.spin);
-    turn.frame = 0;
-    turn.spin = 0;
-  }
   function pointerAngle(e) {
-    const p = map.mouseEventToContainerPoint(e);
-    const c = map.getSize().divideBy(2);
-    return { deg: (Math.atan2(p.y - c.y, p.x - c.x) * 180) / Math.PI, r: p.distanceTo(c) };
+    const rect = el.getBoundingClientRect();
+    const x = e.clientX - rect.left - rect.width / 2;
+    const y = e.clientY - rect.top - rect.height / 2;
+    return { deg: (Math.atan2(y, x) * 180) / Math.PI, r: Math.hypot(x, y) };
   }
-  function faceNorth() {
-    stopTurning();
-    const from = map.getBearing();
-    const delta = ((540 - from) % 360) - 180;
-    if (Math.abs(delta) < 0.01 || reduceMotion) { map.setBearing(0); return; }
-    const t0 = performance.now();
-    const step = (now) => {
-      const t = Math.min(1, (now - t0) / 400);
-      map.setBearing(t < 1 ? from + delta * (1 - (1 - t) ** 3) : 0);
-      turn.spin = t < 1 ? requestAnimationFrame(step) : 0;
-    };
-    turn.spin = requestAnimationFrame(step);
-  }
-
   el.addEventListener("pointerdown", (e) => {
-    if (!map.setBearing || e.pointerType === "touch" || !(e.button === 2 || (e.button === 0 && e.shiftKey))) return;
-    if (e.target.closest(".leaflet-control, .leaflet-marker-icon, .leaflet-popup")) return;
-    stopTurning();
-    turn.current = turn.target = map.getBearing();
-    Object.assign(twist, { id: e.pointerId, last: pointerAngle(e).deg, start: turn.current, sum: 0, moved: false });
+    if (e.pointerType === "touch" || e.button !== 0 || !e.shiftKey) return;
+    if (e.target.closest(".nw-map-controls, .maplibregl-ctrl, .maplibregl-popup, .nw-pin, .nw-report")) return;
+    map.dragPan.disable();
+    Object.assign(twist, { id: e.pointerId, last: pointerAngle(e).deg, start: map.getBearing(), sum: 0, moved: false });
     el.setPointerCapture(e.pointerId);
     el.classList.add("is-rotating");
-    L.DomUtil.disableTextSelection();
-    hoverTip.remove();
+    hideTip();
     e.preventDefault();
   });
   el.addEventListener("pointermove", (e) => {
     if (e.pointerId !== twist.id) return;
     const a = pointerAngle(e);
-    // Near the centre the angle swings wildly for tiny moves.
     if (a.r < 24) { twist.last = a.deg; return; }
     twist.sum += ((a.deg - twist.last + 540) % 360) - 180;
     twist.last = a.deg;
     if (Math.abs(twist.sum) > 1) twist.moved = true;
-    turn.target = twist.start + twist.sum;
-    if (!turn.frame) turn.frame = requestAnimationFrame(easeBearing);
+    map.setBearing(twist.start + twist.sum);
   });
   const endTwist = (e) => {
     if (e.pointerId !== twist.id) return;
     twist.id = null;
     el.classList.remove("is-rotating");
-    L.DomUtil.enableTextSelection();
+    map.dragPan.enable();
     if (!twist.moved) return;
     twist.swallow = true;
     setTimeout(() => { twist.swallow = false; });
   };
   el.addEventListener("pointerup", endTwist);
   el.addEventListener("pointercancel", endTwist);
-  // A shift+drag that turned the map ends in a click, which must not drop a route point.
-  el.parentElement.addEventListener("click", (e) => {
+  el.addEventListener("click", (e) => {
     if (!twist.swallow) return;
     twist.swallow = false;
     e.stopPropagation();
   }, true);
   el.addEventListener("contextmenu", (e) => e.preventDefault());
-  // Leaflet's maxBounds drag limit assumes the map faces north.
-  map.on("rotate", () => { map.options.maxBoundsViscosity = map.getBearing() ? 0 : 0.8; });
 
-  /* Refresh everything that depends on the category filter */
   function refresh() {
     aggregate();
-    drawHeat();
-    syncZoomLayers();
-    dotLayer.redraw();
-    drawHotspots();
     renderRanking();
+    if (!ready) return;
+    syncCrimeSource();
+    syncZoomLayers();
+    drawHotspots();
     if (state.routes.length) {
       state.routes.forEach(scoreRoute);
       state.selected = pickIndex(state.mode);
@@ -1053,7 +1300,6 @@
   }
   map.on("zoomend", syncZoomLayers);
 
-  /* Crime types: panel list and map legend share the same colours */
   function buildCategoryList() {
     const counts = CRIME_TYPES.map(() => 0);
     for (const loc of locations) for (const cat in loc.cats) counts[typeIndex[cat]] += loc.cats[cat];
@@ -1085,13 +1331,11 @@
     refresh();
   });
 
-  /* Layer toggles */
   ["layer-areas", "layer-boroughs", "layer-heat", "layer-dots"].forEach((id) => {
     document.getElementById(id).addEventListener("change", syncZoomLayers);
   });
   document.getElementById("layer-hotspots").addEventListener("change", (e) => {
     document.getElementById("hotspot-controls").hidden = !e.target.checked;
-    setLayer(layers.hotspots, e.target.checked);
     drawHotspots();
   });
   const eps = document.getElementById("eps");
@@ -1106,22 +1350,22 @@
   eps.addEventListener("input", onHotspotParams);
   minw.addEventListener("input", onHotspotParams);
 
-  /* Pins */
-  const pinIcon = (color) => L.divIcon({
-    className: "nw-pin",
-    html: `<span style="--pin:${color}"></span>`,
-    iconSize: [26, 34],
-    iconAnchor: [13, 39],
-  });
+  function makePin(color) {
+    const node = document.createElement("div");
+    node.className = "nw-pin";
+    node.innerHTML = `<span style="--pin:${color}"></span>`;
+    return node;
+  }
   const markers = {
-    from: L.marker([0, 0], { icon: pinIcon(cssVar("--text")), draggable: true, keyboard: false }),
-    to: L.marker([0, 0], { icon: pinIcon(ACCENT), draggable: true, keyboard: false }),
+    from: new maplibregl.Marker({ element: makePin(cssVar("--text") || "#E5EBF2"), draggable: true, anchor: "bottom", offset: [0, 6] }),
+    to: new maplibregl.Marker({ element: makePin(ACCENT), draggable: true, anchor: "bottom", offset: [0, 6] }),
   };
   markers.from.on("dragend", () => {
     placeEpoch.from += 1;
     unresolved.from = "";
     clearHint("from");
-    state.from = { latlng: markers.from.getLatLng(), name: null };
+    const ll = markers.from.getLngLat();
+    state.from = { latlng: { lat: ll.lat, lng: ll.lng }, name: null };
     updateFields();
     plan();
   });
@@ -1129,7 +1373,8 @@
     placeEpoch.to += 1;
     unresolved.to = "";
     clearHint("to");
-    state.to = { latlng: markers.to.getLatLng(), name: null };
+    const ll = markers.to.getLngLat();
+    state.to = { latlng: { lat: ll.lat, lng: ll.lng }, name: null };
     updateFields();
     plan();
   });
@@ -1173,6 +1418,13 @@
   const unresolved = { from: "", to: "" };
   const placeEpoch = { from: 0, to: 0 };
 
+  function placeMarker(end) {
+    const marker = markers[end];
+    const point = state[end];
+    if (!point) { marker.remove(); return; }
+    marker.setLngLat([point.latlng.lng, point.latlng.lat]).addTo(map);
+  }
+
   function updateFields() {
     for (const end of ["from", "to"]) {
       if (document.activeElement === inputs[end]) continue;
@@ -1182,9 +1434,17 @@
       inputs[end].value = point ? (point.name || nearestStreet(point.latlng)) : "";
     }
     document.getElementById("route-clear").hidden = !state.from && !state.to;
-    if (state.from) markers.from.setLatLng(state.from.latlng).addTo(map); else markers.from.remove();
-    if (state.to) markers.to.setLatLng(state.to.latlng).addTo(map); else markers.to.remove();
+    placeMarker("from");
+    placeMarker("to");
     updateHint();
+  }
+
+  function clearRouteGraphics() {
+    if (!ready) return;
+    source("nw-routes").setData(emptyFC());
+    source("nw-rings").setData(emptyFC());
+    map.__nwRouteCount = 0;
+    map.__nwOtherCount = 0;
   }
 
   function clearRoutes() {
@@ -1195,8 +1455,8 @@
     }
     state.routes = [];
     state.selected = -1;
-    layers.routes.clearLayers();
-    layers.rings.clearLayers();
+    pendingFit = false;
+    clearRouteGraphics();
     document.getElementById("route-results").innerHTML = "";
     const warn = document.getElementById("route-street-warn");
     if (warn) { warn.hidden = true; warn.textContent = ""; }
@@ -1236,23 +1496,27 @@
   }
 
   map.on("click", (e) => {
+    if (!ready || twist.swallow) return;
+    const routeHit = map.getLayer("nw-route-hit") ? map.queryRenderedFeatures(e.point, { layers: ["nw-route-hit", "nw-route-other"] }) : [];
+    if (routeHit.length) {
+      selectRoute(Number(routeHit[0].properties.index));
+      return;
+    }
     if (reportPick) {
       const place = reportPick;
       reportPick = null;
       map.getContainer().classList.remove("is-reporting");
-      place(e.latlng);
+      place(e.lngLat);
       updateHint();
       return;
     }
     const halfway = Boolean(state.from) !== Boolean(state.to);
     if (map.getZoom() <= BOROUGH_CLICK_MAX_ZOOM && !halfway) {
-      const b = boroughAt(e.latlng);
-      if (b) {
-        L.popup({ className: "nw-popup", maxWidth: 300 }).setLatLng(e.latlng).setContent(boroughCard(b)).openOn(map);
-      }
+      const b = boroughAt(e.lngLat);
+      if (b) openPopup(e.lngLat, boroughCard(b));
       return;
     }
-    const point = { latlng: e.latlng, name: null };
+    const point = { latlng: { lat: e.lngLat.lat, lng: e.lngLat.lng }, name: null };
     if (state.from && state.to) {
       clearRoute();
       setEnd("from", point, { pan: false });
@@ -1267,7 +1531,6 @@
     setEnd("from", to, { pan: false });
   });
 
-  /* Place search (Photon, OpenStreetMap data), limited to Greater London */
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const suggestionsEl = document.getElementById("suggestions");
   const search = {
@@ -1383,12 +1646,10 @@
       const results = helpers.placesFromPhoton(data).map((place) => ({
         main: place.main,
         detail: place.detail,
-        latlng: L.latLng(place.lat, place.lng),
+        latlng: { lat: place.lat, lng: place.lng },
       }));
       rememberResults(end, q, results, false);
-      if (document.activeElement === inputs[end]) {
-        showSuggestions(end, "No places found in London");
-      }
+      if (document.activeElement === inputs[end]) showSuggestions(end, "No places found in London");
       return { results, unavailable: false };
     } catch (err) {
       if (seq !== search.seq || controller.signal.aborted) return null;
@@ -1563,14 +1824,15 @@
     const p = PRESETS[+btn.dataset.preset];
     clearRoute();
     btn.setAttribute("aria-pressed", "true");
-    state.from = { latlng: L.latLng(p.from[0], p.from[1]), name: p.from[2] };
-    state.to = { latlng: L.latLng(p.to[0], p.to[1]), name: p.to[2] };
+    state.from = { latlng: { lat: p.from[0], lng: p.from[1] }, name: p.from[2] };
+    state.to = { latlng: { lat: p.to[0], lng: p.to[1] }, name: p.to[2] };
     updateFields();
-    fitTo(L.latLngBounds([state.from.latlng, state.to.latlng]), { gap: 80, maxZoom: 16 });
+    const lats = [p.from[0], p.to[0]];
+    const lngs = [p.from[1], p.to[1]];
+    fitTo([[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]], { gap: 80, maxZoom: 16 });
     plan();
   });
 
-  /* Routing */
   function haversine(a, b) {
     const R = 6371000;
     const toRad = (d) => (d * Math.PI) / 180;
@@ -1580,7 +1842,6 @@
     return 2 * R * Math.asin(Math.sqrt(h));
   }
 
-  // Routing through a via point can double back along a dead end; cut those loops out.
   function removeBacktracks(coords) {
     const out = [];
     const seen = new Map();
@@ -1640,7 +1901,6 @@
     return close / sample.length;
   }
 
-  // Paths that differ only by a short detour score the same, so only one is worth showing.
   function sameRoute(a, b) {
     if (Math.abs(a.distance - b.distance) <= 0.03 * Math.max(a.distance, b.distance) && a.incidents === b.incidents) return true;
     return similarity(a, b) > 0.88 && similarity(b, a) > 0.88;
@@ -1659,8 +1919,7 @@
     if (warn) { warn.hidden = true; warn.textContent = ""; }
     state.routes = [];
     state.selected = -1;
-    layers.routes.clearLayers();
-    layers.rings.clearLayers();
+    clearRouteGraphics();
     syncRouteLegend();
     notifyRoutes();
 
@@ -1752,7 +2011,7 @@
 
   function nameRoutes() {
     const used = new Set();
-    state.routes.forEach((r, i) => {
+    state.routes.forEach((r) => {
       const tally = {};
       r.near.forEach((p) => { if (STREETISH.test(p.street)) tally[p.street] = (tally[p.street] || 0) + p.count; });
       const pick = Object.entries(tally).sort((a, b) => b[1] - a[1]).map(([s]) => s).find((s) => !used.has(s));
@@ -1769,7 +2028,6 @@
     return argmin((r) => r.exposure + r.duration / 1e6);
   }
 
-  // Mirrors pickFastestAndSafest in nw-data.mjs, for when that module cannot load.
   function pickFastestAndSafest(routes) {
     if (!Array.isArray(routes) || !routes.length) return [];
     const list = routes.filter((route) => route && Number.isFinite(Number(route.duration)));
@@ -1813,45 +2071,64 @@
     row.hidden = true;
   }
 
+  function routeBounds(rs) {
+    let w = 180; let s = 90; let e = -180; let n = -90;
+    for (const r of rs) {
+      for (const [lng, lat] of r.coords) {
+        if (lng < w) w = lng; if (lng > e) e = lng;
+        if (lat < s) s = lat; if (lat > n) n = lat;
+      }
+    }
+    return [[w, s], [e, n]];
+  }
+
+  function drawRouteLayers(fit) {
+    if (!ready) {
+      if (fit) pendingFit = true;
+      return;
+    }
+    const rs = state.routes;
+    if (!rs.length) {
+      clearRouteGraphics();
+      return;
+    }
+    const features = rs.map((r, i) => ({
+      type: "Feature",
+      properties: { kind: i === state.selected ? "chosen" : "other", index: i, label: roleLabel(i) },
+      geometry: { type: "LineString", coordinates: r.coords },
+    }));
+    source("nw-routes").setData({ type: "FeatureCollection", features });
+    const sel = rs[state.selected];
+    source("nw-rings").setData({
+      type: "FeatureCollection",
+      features: (sel?.near || []).map((p) => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [p.lng, p.lat] },
+        properties: {
+          count: p.count,
+          html: `<strong>${p.street}</strong><br>${p.count} incident${p.count === 1 ? "" : "s"}<ul style="margin:4px 0 0;padding-left:16px">${breakdown(p.cats, 3)}</ul>`,
+        },
+      })),
+    });
+    map.__nwRouteCount = features.length;
+    map.__nwOtherCount = features.filter((f) => f.properties.kind === "other").length;
+    map.__nwChosenCoords = (features.find((f) => f.properties.kind === "chosen") || features[0]).geometry.coordinates;
+    if (fit || pendingFit) {
+      pendingFit = false;
+      fitTo(routeBounds(rs), { gap: 60, maxZoom: 16.3 });
+    }
+  }
+
   function renderRoutes(fit) {
-    layers.routes.clearLayers();
-    layers.rings.clearLayers();
     const rs = state.routes;
     if (!rs.length) {
       syncRouteLegend();
       notifyRoutes();
+      drawRouteLayers(false);
       return;
     }
-
-    rs.forEach((r, i) => {
-      if (i === state.selected) return;
-      L.polyline(r.coords.map(([lng, lat]) => [lat, lng]), {
-        pane: "routes", color: "#4F6A8F", weight: 5, opacity: 0.85, bubblingMouseEvents: false, className: "route-other",
-      })
-        .on("click", () => selectRoute(i))
-        .bindTooltip(roleLabel(i), { sticky: true })
-        .addTo(layers.routes);
-    });
-
-    const sel = rs[state.selected];
-    const latlngs = sel.coords.map(([lng, lat]) => [lat, lng]);
-    L.polyline(latlngs, { pane: "routes", color: ACCENT, weight: 14, opacity: 0.18, interactive: false }).addTo(layers.routes);
-    L.polyline(latlngs, { pane: "routes", color: ACCENT, weight: 5, opacity: 1, className: "route-glow", interactive: false }).addTo(layers.routes);
-    L.polyline(latlngs, { pane: "routes", color: "#E6F7FF", weight: 1.5, opacity: 0.9, interactive: false }).addTo(layers.routes);
-
-    sel.near.forEach((p) => {
-      L.circleMarker([p.lat, p.lng], {
-        pane: "rings", radius: 3 + Math.sqrt(p.count) * 1.4, color: DANGER, weight: 1.5, opacity: 0.95, fill: false,
-      })
-        .bindTooltip(`<strong>${p.street}</strong><br>${p.count} incident${p.count === 1 ? "" : "s"}<ul style="margin:4px 0 0;padding-left:16px">${breakdown(p.cats, 3)}</ul>`, { direction: "top" })
-        .addTo(layers.rings);
-    });
-
-    if (fit) {
-      const bounds = L.latLngBounds(rs.flatMap((r) => r.coords.map(([lng, lat]) => [lat, lng])));
-      fitTo(bounds, { gap: 60, maxZoom: 17 });
-    }
-
+    if (fit) pendingFit = true;
+    drawRouteLayers(fit);
     const results = document.getElementById("route-results");
     const cards = rs.map((r, i) => `
       <button class="route-card" data-route="${i}" aria-pressed="${i === state.selected}">
@@ -1871,7 +2148,7 @@
     }
     if (!state.enabled.size) notes.push(`<p class="route-status warn">Every category is unticked, so nothing is being scored.</p>`);
     results.innerHTML = `<p class="route-status">Route found. We've got your back.</p>` + cards + notes.join("");
-    updateRouteStreetWarn(sel);
+    updateRouteStreetWarn(rs[state.selected]);
     syncRouteLegend();
     notifyRoutes();
   }
@@ -1903,7 +2180,6 @@
     });
   });
 
-  /* London's Darkest Streets — ranked list from data/darkest-streets.json, not london.json */
   const streetKey = (name) => String(name || "").replace(/^On or near\s+/i, "").replace(/\s+/g, " ").trim().toLowerCase();
   const darkest = { streets: [], highlight: null };
 
@@ -1942,22 +2218,32 @@
     return best;
   }
 
+  function applyDarkest() {
+    if (!ready) return;
+    const street = darkest.highlight;
+    source("nw-darkest").setData(!street ? emptyFC() : {
+      type: "FeatureCollection",
+      features: [{
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [street.lng, street.lat] },
+        properties: {},
+      }],
+    });
+  }
+
   function highlightDarkest(street) {
-    layers.darkest.clearLayers();
     darkest.highlight = street || null;
-    if (!street) return;
-    L.circleMarker([street.lat, street.lng], {
-      pane: "darkest", radius: 18, color: "#FF1F4B", weight: 2, opacity: 0.9,
-      fillColor: "#FF1F4B", fillOpacity: 0.12, interactive: false,
-    }).addTo(layers.darkest);
-    L.circleMarker([street.lat, street.lng], {
-      pane: "darkest", radius: 6, color: "#FF1F4B", weight: 2, opacity: 1,
-      fillColor: "#FF1F4B", fillOpacity: 0.85, interactive: false,
-    }).addTo(layers.darkest);
-    const dest = L.latLng(street.lat, street.lng);
-    if (reduceMotion) map.setView(dest, 16);
-    else map.flyTo(dest, 16, { duration: 0.75 });
+    applyDarkest();
     renderDarkestList();
+    if (!street) return;
+    const camera = {
+      center: [street.lng, street.lat],
+      zoom: 16,
+      pitch: view3d ? Math.min(58, Math.max(50, map.getPitch() || PITCH_3D)) : 0,
+      bearing: map.getBearing(),
+    };
+    if (reduceMotion) map.jumpTo(camera);
+    else map.flyTo({ ...camera, duration: 750 });
   }
 
   function filteredDarkest() {
@@ -2031,41 +2317,38 @@
       if (section) section.hidden = true;
     });
 
-  const giHotRenderer = L.canvas({ pane: "giCells", padding: 0.25 });
+  const gi = { rects: [], on: false };
+  function rectFeature(s, w, n, e, props = {}) {
+    return {
+      type: "Feature",
+      properties: props,
+      geometry: { type: "Polygon", coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] },
+    };
+  }
+  function applyGi() {
+    if (!ready) return;
+    source("nw-gi").setData(gi.on ? {
+      type: "FeatureCollection",
+      features: gi.rects.map(([s, w, n, e]) => rectFeature(s, w, n, e)),
+    } : emptyFC());
+    setVis("nw-gi", Boolean(gi.on && gi.rects.length));
+  }
   window.NW_insightsMap = {
-    flyToCell(south, west, north, east) {
-      const bounds = L.latLngBounds([south, west], [north, east]);
-      layers.giFocus.clearLayers();
-      L.rectangle(bounds, {
-        pane: "giCells",
-        color: ACCENT,
-        weight: 2.5,
-        opacity: 1,
-        fillColor: ACCENT,
-        fillOpacity: 0.1,
-        interactive: false,
-      }).addTo(layers.giFocus);
-      const dest = bounds.getCenter();
-      if (reduceMotion) map.setView(dest, 16);
-      else map.flyTo(dest, 16, { duration: 0.75 });
+    flyToCell(south, westB, northB, eastB) {
+      if (ready) source("nw-gi-focus").setData({ type: "FeatureCollection", features: [rectFeature(south, westB, northB, eastB)] });
+      const camera = {
+        center: [(westB + eastB) / 2, (south + northB) / 2],
+        zoom: 16,
+        pitch: view3d ? Math.min(58, Math.max(50, map.getPitch() || PITCH_3D)) : 0,
+        bearing: map.getBearing(),
+      };
+      if (reduceMotion) map.jumpTo(camera);
+      else map.flyTo({ ...camera, duration: 750 });
     },
     setHotCells(rects, on) {
-      layers.giHot.clearLayers();
-      if (map.hasLayer(layers.giHot)) map.removeLayer(layers.giHot);
-      if (!on || !rects || !rects.length) return;
-      rects.forEach(([s, w, n, e]) => {
-        L.rectangle([[s, w], [n, e]], {
-          pane: "giCells",
-          renderer: giHotRenderer,
-          color: DANGER,
-          weight: 1,
-          opacity: 0.9,
-          fillColor: DANGER,
-          fillOpacity: 0.32,
-          interactive: false,
-        }).addTo(layers.giHot);
-      });
-      layers.giHot.addTo(map);
+      gi.rects = rects || [];
+      gi.on = Boolean(on);
+      applyGi();
     },
   };
 
@@ -2124,8 +2407,8 @@
     document.querySelectorAll(".modes [data-mode]").forEach((btn) => {
       btn.setAttribute("aria-checked", String(btn.dataset.mode === state.mode));
     });
-    state.from = { latlng: L.latLng(fromLat, fromLng), name: from.name || null };
-    state.to = { latlng: L.latLng(toLat, toLng), name: to.name || null };
+    state.from = { latlng: { lat: fromLat, lng: fromLng }, name: from.name || null };
+    state.to = { latlng: { lat: toLat, lng: toLng }, name: to.name || null };
     const route = {
       coords,
       distance: Number(row.distance_m) || 0,
@@ -2152,7 +2435,7 @@
     placeLabel,
     armReportPick(fn) {
       reportPick = fn;
-      map.closePopup();
+      if (popup) popup.remove();
       map.getContainer().classList.add("is-reporting");
       updateHint();
     },
@@ -2167,17 +2450,28 @@
     },
   };
 
-  /* Boot */
   document.getElementById("london-month").textContent = monthLabel;
   document.getElementById("data-status").textContent =
     `${fmt(locations.reduce((s, l) => s + Object.values(l.cats).reduce((a, n) => a + n, 0), 0))} crimes recorded across London’s ${boroughs.length} boroughs in ${monthLabel}, from police.uk. Boundaries from the ONS.`;
-  fitTo(londonBounds, { gap: 16 });
-  const startBearing = parseFloat(new URLSearchParams(location.search).get("bearing"));
-  if (startBearing && map.setBearing) {
-    map.setBearing(startBearing);
-    fitTo(londonBounds, { gap: 16, animate: false });
-  }
   buildCategoryList();
-  refresh();
+  aggregate();
+  renderRanking();
   updateFields();
+
+  const startBearing = parseFloat(new URLSearchParams(location.search).get("bearing"));
+  if (Number.isFinite(startBearing)) map.jumpTo({ bearing: startBearing, pitch: PITCH_3D });
+
+  map.on("style.load", () => {
+    if (ready) return;
+    tintBasemap();
+    applyNightLight();
+    addSourcesAndLayers();
+    ready = true;
+    refresh();
+    if (state.routes.length) renderRoutes(pendingFit);
+    applyDarkest();
+    applyGi();
+    map.__nwReady = true;
+    map.resize();
+  });
 })();

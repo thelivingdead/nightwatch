@@ -80,7 +80,9 @@ export function mountNightwatchAccount({ supabase, planner, map, preview = false
   let draftLat = null;
   let draftLng = null;
   let expiryTimer = 0;
-  const reportLayer = map && window.L ? window.L.layerGroup() : null;
+  const libre = Boolean(map && typeof map.getCanvas === "function" && window.maplibregl);
+  const reportLayer = !libre && map && window.L ? window.L.layerGroup() : null;
+  const reportMarkers = [];
   if (reportLayer && map) reportLayer.addTo(map);
 
   function signedIn() {
@@ -263,6 +265,29 @@ export function mountNightwatchAccount({ supabase, planner, map, preview = false
   }
 
   function ensureMarker(row, pending) {
+    const label = pending ? "Awaiting review" : "Unverified report";
+    if (libre) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `nw-report${pending ? " is-pending" : ""}`;
+      button.innerHTML = `<span class="nw-report-pin ${MARK[row.category] || "cat-lighting"}"></span>`;
+      button.title = label;
+      button.setAttribute("aria-label", `${label}. ${categoryLabel(row.category)}`);
+      const marker = new maplibregl.Marker({ element: button, anchor: "center" }).setLngLat([row.lng, row.lat]);
+      const popup = new maplibregl.Popup({
+        className: "nw-popup",
+        maxWidth: "280px",
+        offset: 16,
+        focusAfterOpen: false,
+      }).setHTML(popupHtml(row, pending));
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        popup.setLngLat([row.lng, row.lat]).addTo(map);
+      });
+      reportMarkers.push(marker);
+      return;
+    }
     if (!reportLayer || !window.L) return;
     const icon = window.L.divIcon({
       className: `nw-report${pending ? " is-pending" : ""}`,
@@ -273,10 +298,9 @@ export function mountNightwatchAccount({ supabase, planner, map, preview = false
     const marker = window.L.marker([row.lat, row.lng], {
       icon,
       keyboard: true,
-      title: pending ? "Awaiting review" : "Unverified report",
+      title: label,
       zIndexOffset: pending ? 400 : 300,
     });
-    const label = pending ? "Awaiting review" : "Unverified report";
     marker.bindTooltip(`${label} · ${categoryLabel(row.category)}`, { direction: "top", offset: [0, -8] });
     marker.bindPopup(popupHtml(row, pending), { className: "nw-popup", maxWidth: 280 });
     marker.on("popupopen", () => marker.closeTooltip());
@@ -285,16 +309,28 @@ export function mountNightwatchAccount({ supabase, planner, map, preview = false
 
   function syncLayerVisibility() {
     const toggle = $("layer-reports");
-    if (!reportLayer || !map || !toggle) return;
+    if (!map || !toggle) return;
     const on = toggle.checked;
+    if (libre) {
+      for (const marker of reportMarkers) {
+        if (on) marker.addTo(map);
+        else marker.remove();
+      }
+      return;
+    }
+    if (!reportLayer) return;
     if (on && !map.hasLayer(reportLayer)) reportLayer.addTo(map);
     if (!on && map.hasLayer(reportLayer)) map.removeLayer(reportLayer);
   }
 
   function paintReports() {
     const now = Date.now();
-    if (reportLayer) {
-      reportLayer.clearLayers();
+    if (libre || reportLayer) {
+      if (libre) {
+        while (reportMarkers.length) reportMarkers.pop().remove();
+      } else if (reportLayer) {
+        reportLayer.clearLayers();
+      }
       const sets = markerSets(reports, now);
       for (const row of sets.pub) ensureMarker(row, false);
       for (const row of sets.pending) ensureMarker(row, true);
