@@ -1431,6 +1431,9 @@ body.is-sheet-resizing .leaflet-container { pointer-events: none; }
 .footer-credits { margin: 6px 0 0; max-width: 680px; font-size: 11.5px; line-height: 1.8; color: var(--text-dim); }
 .footer-credits a { color: var(--text-muted); text-underline-offset: 3px; }
 .footer-credits a:hover { color: var(--nights-watch); }
+.footer-founder { margin: 2px 0 0; font-size: 11.5px; line-height: 1.8; letter-spacing: 0.04em; color: var(--text-dim); }
+.footer-founder a { color: var(--text-muted); text-underline-offset: 3px; }
+.footer-founder a:hover { color: var(--nights-watch); }
 
 /* Responsive */
 @media (max-width: 1040px) {
